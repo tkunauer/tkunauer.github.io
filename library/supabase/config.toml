@@ -1,0 +1,4 @@
+# Only needed if you deploy with the Supabase CLI instead of the dashboard editor:
+#   supabase functions deploy api
+[functions.api]
+verify_jwt = false

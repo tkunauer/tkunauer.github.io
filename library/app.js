@@ -1,0 +1,625 @@
+/* Our Library – a calm, shared place for saved posts, recipes and tips. */
+(function () {
+  'use strict';
+
+  /* ================================================================ *
+   * Config & API
+   * ================================================================ */
+  const CFG_KEY = 'library.config';
+  const CACHE_KEY = 'library.cache';
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
+  };
+  let config = store.get(CFG_KEY, null);
+
+  function apiBase() { return (config && config.api || '').replace(/\/+$/, ''); }
+  function coverUrl(path) {
+    if (!path) return null;
+    try { return new URL(apiBase()).origin + '/storage/v1/object/public/covers/' + encodeURIComponent(path); } catch (e) { return null; }
+  }
+
+  async function api(method, path, body) {
+    const res = await fetch(apiBase() + path, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-space-code': config.code },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('Request failed (' + res.status + ')'));
+    return data;
+  }
+
+  /* ================================================================ *
+   * State
+   * ================================================================ */
+  const cached = store.get(CACHE_KEY, { folders: [], items: [] });
+  let folders = cached.folders || [];
+  let items = cached.items || [];
+  let pollTimer = null;
+  let pollUntil = 0;
+
+  const byId = () => new Map(folders.map((f) => [f.id, f]));
+  function childrenOf(id) { return folders.filter((f) => (f.parent_id || null) === (id || null)).sort((a, b) => a.name.localeCompare(b.name)); }
+  function pathOf(id) {
+    const map = byId(); const out = [];
+    let cur = id ? map.get(id) : null; let guard = 0;
+    while (cur && guard++ < 50) { out.unshift(cur); cur = cur.parent_id ? map.get(cur.parent_id) : null; }
+    return out;
+  }
+  function pathLabel(id) { return id ? pathOf(id).map((f) => f.name).join(' › ') : 'Inbox'; }
+  function descendantIds(id) {
+    const out = new Set([id]); let added = true;
+    while (added) { added = false; folders.forEach((f) => { if (f.parent_id && out.has(f.parent_id) && !out.has(f.id)) { out.add(f.id); added = true; } }); }
+    return out;
+  }
+  function countIn(id) { const ids = descendantIds(id); return items.filter((i) => i.folder_id && ids.has(i.folder_id)).length; }
+
+  async function refresh() {
+    if (!config) return;
+    try {
+      const data = await api('GET', '/library');
+      folders = data.folders; items = data.items;
+      store.set(CACHE_KEY, { folders, items });
+      render();
+      schedulePoll();
+    } catch (e) {
+      toast(e.message === 'Failed to fetch' ? 'Offline – showing saved copy' : e.message);
+    }
+  }
+
+  function schedulePoll() {
+    clearTimeout(pollTimer);
+    const busy = items.some((i) => i.status === 'processing');
+    if (busy && Date.now() < pollUntil) pollTimer = setTimeout(refresh, 3000);
+  }
+  function startPolling() { pollUntil = Date.now() + 3 * 60 * 1000; schedulePoll(); }
+
+  /* ================================================================ *
+   * Tiny DOM helpers
+   * ================================================================ */
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    if (attrs) for (const k in attrs) {
+      const v = attrs[k];
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k === 'html') el.innerHTML = v; // only used with static icon markup
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    kids.flat(Infinity).forEach((c) => { if (c == null || c === false) return; el.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c); });
+    return el;
+  }
+  const ICON = {
+    back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+    more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>',
+    play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
+    gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  };
+  const icon = (name) => h('span', { html: ICON[name], style: 'display:contents' });
+
+  let toastTimer;
+  function toast(msg) {
+    document.querySelectorAll('.toast').forEach((t) => t.remove());
+    const t = h('div', { class: 'toast', role: 'status', text: msg });
+    document.body.appendChild(t);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.remove(), 3200);
+  }
+
+  /* ================================================================ *
+   * Routing (hash based so the back button works)
+   * ================================================================ */
+  function route() {
+    const hash = location.hash.replace(/^#\/?/, '');
+    const [kind, id] = hash.split('/');
+    return { kind: kind || 'home', id: id ? decodeURIComponent(id) : null };
+  }
+  function go(hash) { location.hash = hash; }
+  let keepQuery = false;
+  let lastKind = route().kind;
+  window.addEventListener('hashchange', () => {
+    const kind = route().kind;
+    if (!keepQuery && kind !== 'item' && lastKind !== 'item') query = '';
+    keepQuery = false; lastKind = kind;
+    closeSheets(); render(); window.scrollTo(0, 0);
+  });
+
+  /* ================================================================ *
+   * Main render
+   * ================================================================ */
+  const app = document.getElementById('app');
+  let query = '';
+
+  function render() {
+    if (!config) return renderSetup();
+    const r = route();
+    if (r.kind === 'item') { renderMain({ kind: 'home' }); return openItem(r.id); }
+    renderMain(r);
+  }
+
+  function renderMain(r) {
+    app.textContent = '';
+    const inFolder = r.kind === 'folder' && r.id && byId().get(r.id);
+    const isInbox = r.kind === 'inbox';
+    const folder = inFolder ? byId().get(r.id) : null;
+
+    const title = folder ? folder.name : isInbox ? 'Inbox' : 'Our Library';
+    const parentHash = folder ? (folder.parent_id ? '#/folder/' + folder.parent_id : '#/') : '#/';
+    const searchInput = h('input', { type: 'search', placeholder: 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
+    searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
+
+    const header = h('header', { class: 'topbar' },
+      h('div', { class: 'topbar-row' },
+        (folder || isInbox) ? h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => go(parentHash) }, icon('back')) : null,
+        h('div', { style: 'flex:1;min-width:0' },
+          h('h1', { text: title }),
+          folder && folder.parent_id ? h('div', { class: 'crumbs', text: pathLabel(folder.parent_id) }) : null),
+        folder ? h('button', { class: 'icon-btn', 'aria-label': 'Folder options', onclick: () => folderMenu(folder) }, icon('more')) : null,
+        !folder && !isInbox ? h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear')) : null),
+      h('div', { class: 'search' }, icon('search'), searchInput));
+
+    const list = h('main', { id: 'list' });
+    app.append(header, list, h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder ? folder.id : null) }, icon('plus')));
+
+    function renderList() {
+      list.textContent = '';
+      if (query.trim()) return renderSearch(list, query.trim());
+      if (isInbox) return renderItems(list, items.filter((i) => !i.folder_id), 'Nothing waiting to be sorted.');
+      if (folder) return renderFolder(list, folder);
+      renderHome(list);
+    }
+    renderList();
+  }
+
+  function folderTile(f) {
+    const n = countIn(f.id);
+    return h('button', { class: 'folder', onclick: () => go('#/folder/' + f.id) },
+      h('span', { class: 'ico' }, icon('folder')),
+      h('span', { style: 'min-width:0' }, h('div', { class: 'name', text: f.name }), h('div', { class: 'count', text: n + (n === 1 ? ' item' : ' items') })));
+  }
+  function addFolderTile(parentId) {
+    return h('button', { class: 'folder add', onclick: () => createFolder(parentId) },
+      h('span', { class: 'ico' }, icon('plus')), h('span', { class: 'name', text: 'New folder' }));
+  }
+
+  function renderHome(list) {
+    const inbox = items.filter((i) => !i.folder_id);
+    list.append(h('div', { class: 'section-title' }, 'Folders'));
+    const grid = h('div', { class: 'folders' });
+    if (inbox.length) grid.append(h('button', { class: 'folder inbox', onclick: () => go('#/inbox') },
+      h('span', { class: 'ico' }, icon('inbox')),
+      h('span', null, h('div', { class: 'name', text: 'Inbox' }), h('div', { class: 'count', text: inbox.length + ' to sort' }))));
+    childrenOf(null).forEach((f) => grid.append(folderTile(f)));
+    grid.append(addFolderTile(null));
+    list.append(grid);
+
+    list.append(h('div', { class: 'section-title' }, 'Recently saved'));
+    if (!items.length) {
+      list.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing saved yet' }),
+        'Tap + to save an Instagram post or any recipe link, or use the “Save to our library” shortcut from the Share menu.'));
+    } else renderItems(list, items.slice(0, 12), '', true);
+  }
+
+  function renderFolder(list, folder) {
+    const subs = childrenOf(folder.id);
+    list.append(h('div', { class: 'section-title' }, 'Folders'));
+    const grid = h('div', { class: 'folders' });
+    subs.forEach((f) => grid.append(folderTile(f)));
+    grid.append(addFolderTile(folder.id));
+    list.append(grid);
+    const own = items.filter((i) => i.folder_id === folder.id);
+    const nested = subs.length ? items.filter((i) => i.folder_id && i.folder_id !== folder.id && descendantIds(folder.id).has(i.folder_id)) : [];
+    list.append(h('div', { class: 'section-title' }, 'Saved here'));
+    renderItems(list, own, nested.length ? 'Nothing directly in this folder – open a sub-folder above.' : 'Empty. Tap + to save something here.');
+  }
+
+  function matches(i, q) {
+    const hay = [i.title, i.summary, i.caption, i.note, i.author, pathLabel(i.folder_id),
+      (i.tags || []).join(' '),
+      i.recipe ? (i.recipe.ingredients || []).map((x) => x.item).join(' ') : '',
+      (i.places || []).map((p) => [p.name, p.city, p.area, p.kind, p.note].join(' ')).join(' '),
+      (i.tips || []).join(' ')].join(' ').toLowerCase();
+    return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+  }
+
+  function renderSearch(list, q) {
+    const folderHits = folders.filter((f) => f.name.toLowerCase().includes(q.toLowerCase()));
+    if (folderHits.length) {
+      list.append(h('div', { class: 'section-title' }, 'Folders'));
+      const g = h('div', { class: 'folders' }); folderHits.forEach((f) => g.append(folderTile(f))); list.append(g);
+    }
+    list.append(h('div', { class: 'section-title' }, 'In your library'));
+    renderItems(list, items.filter((i) => matches(i, q)), 'Nothing saved matches “' + q + '”.', true);
+
+    list.append(h('div', { class: 'section-title' }, 'Find something new'));
+    list.append(h('div', { class: 'panel', style: 'margin-top:0' },
+      h('p', { style: 'margin:0 0 12px', text: 'Look for Instagram posts and reels about “' + q + '” without opening the feed. Save the good ones with the Share button.' }),
+      h('div', { class: 'row' },
+        h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent('site:instagram.com ' + q) }, 'Instagram posts via Google'),
+        h('a', { class: 'btn secondary', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent(q) }, 'Whole web'))));
+  }
+
+  function renderItems(list, arr, emptyText, showPath) {
+    if (!arr.length) { list.append(h('div', { class: 'empty', text: emptyText })); return; }
+    const grid = h('div', { class: 'grid' });
+    arr.forEach((i) => grid.append(itemCard(i, showPath)));
+    list.append(grid);
+  }
+
+  function statusBadge(i) {
+    if (i.status === 'processing') return h('span', { class: 'badge' }, h('span', { class: 'spinner' }), 'Reading…');
+    if (i.status === 'needs_caption') return h('span', { class: 'badge warn', text: 'Needs caption' });
+    if (i.status === 'error') return h('span', { class: 'badge err', text: 'Problem' });
+    if (i.content_type === 'recipe' && i.recipe) return h('span', { class: 'badge', text: 'Recipe' });
+    if (i.places && i.places.length) return h('span', { class: 'badge', text: i.places.length + (i.places.length === 1 ? ' place' : ' places') });
+    return null;
+  }
+
+  function itemCard(i, showPath) {
+    const src = coverUrl(i.cover_path);
+    return h('button', { class: 'card', onclick: () => go('#/item/' + i.id) },
+      h('div', { class: 'cover' },
+        src ? h('img', { src, alt: '', loading: 'lazy' }) : h('div', { class: 'ph', text: hostOf(i.url) }),
+        statusBadge(i),
+        i.source === 'instagram' ? h('span', { class: 'play' }, icon('play')) : null),
+      h('div', { class: 'meta' },
+        h('div', { class: 'title', text: i.title || (i.status === 'processing' ? 'Reading the post…' : hostOf(i.url)) }),
+        h('div', { class: 'sub', text: showPath ? pathLabel(i.folder_id) + (i.auto_filed && i.folder_id ? ' · sorted by AI' : '') : (i.author ? '@' + i.author.replace(/^@/, '') : hostOf(i.url)) })));
+  }
+
+  function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } }
+
+  /* ================================================================ *
+   * Sheets
+   * ================================================================ */
+  function closeSheets() { document.querySelectorAll('.sheet').forEach((s) => s.remove()); document.body.style.overflow = ''; }
+  function sheet(title, body, opts) {
+    opts = opts || {};
+    const close = opts.onClose || (() => { s.remove(); if (!document.querySelector('.sheet')) document.body.style.overflow = ''; });
+    const s = h('div', { class: 'sheet', role: 'dialog', 'aria-label': title },
+      h('header', { class: 'topbar' }, h('div', { class: 'topbar-row' },
+        h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close }, icon('back')),
+        h('h1', { text: title, style: 'font-size:18px' }),
+        opts.action || null)),
+      h('div', { class: 'sheet-body' }, body));
+    document.body.appendChild(s);
+    document.body.style.overflow = 'hidden';
+    return { el: s, close };
+  }
+
+  /* ---------- add a link ---------- */
+  function folderOptions(selected, includeAuto) {
+    const opts = [];
+    if (includeAuto) opts.push(h('option', { value: '__auto', text: 'Let the AI choose' }));
+    opts.push(h('option', { value: '', text: 'Inbox' }));
+    const walk = (parent, depth) => childrenOf(parent).forEach((f) => {
+      opts.push(h('option', { value: f.id, text: '  '.repeat(depth) + f.name, selected: f.id === selected }));
+      walk(f.id, depth + 1);
+    });
+    walk(null, 0);
+    return opts;
+  }
+
+  function openAdd(folderId) {
+    const url = h('input', { class: 'input', type: 'text', inputmode: 'url', placeholder: 'https://www.instagram.com/reel/…', autocomplete: 'off', autocapitalize: 'off' });
+    const folder = h('select', { class: 'input' }, folderOptions(folderId, true));
+    if (!folderId) folder.value = '__auto';
+    const note = h('textarea', { class: 'input', placeholder: 'Optional note, e.g. “for Sunday dinner”', rows: 3 });
+    const save = h('button', { class: 'btn block', type: 'submit', text: 'Save' });
+
+    const paste = h('button', { class: 'btn secondary', type: 'button', text: 'Paste', onclick: async () => {
+      try { url.value = (await navigator.clipboard.readText()).trim(); } catch (e) { url.focus(); toast('Long-press the field and choose Paste'); }
+    } });
+
+    const form = h('form', { onsubmit: async (e) => {
+      e.preventDefault();
+      if (!url.value.trim()) return url.focus();
+      save.disabled = true; save.textContent = 'Saving…';
+      try {
+        const body = { url: url.value.trim(), note: note.value.trim() };
+        if (folder.value !== '__auto') body.folder_id = folder.value || null;
+        const item = await api('POST', '/items', body);
+        items.unshift(item); store.set(CACHE_KEY, { folders, items });
+        s.close(); render(); startPolling();
+        toast(folder.value === '__auto' ? 'Saved – the AI is reading and sorting it' : 'Saved – reading the post…');
+      } catch (err) { toast(err.message); save.disabled = false; save.textContent = 'Save'; }
+    } },
+      h('label', { class: 'field', text: 'Link to a post, reel or recipe page' }),
+      h('div', { class: 'row', style: 'flex-wrap:nowrap' }, url, paste),
+      h('label', { class: 'field', text: 'Folder' }), folder,
+      h('div', { class: 'hint', text: 'With “Let the AI choose”, it goes into the best matching folder (or the Inbox).' }),
+      h('label', { class: 'field', text: 'Note' }), note,
+      h('div', { style: 'margin-top:20px' }, save));
+    const s = sheet('Save a link', form);
+    setTimeout(() => url.focus(), 250);
+  }
+
+  /* ---------- folders ---------- */
+  async function createFolder(parentId) {
+    const name = prompt(parentId ? 'New folder inside “' + byId().get(parentId).name + '”' : 'New folder name');
+    if (!name || !name.trim()) return;
+    try { const f = await api('POST', '/folders', { name: name.trim(), parent_id: parentId }); folders.push(f); render(); }
+    catch (e) { toast(e.message); }
+  }
+
+  function folderMenu(folder) {
+    const s = sheet(folder.name, h('div', null,
+      h('div', { class: 'row', style: 'flex-direction:column;align-items:stretch' },
+        h('button', { class: 'btn secondary', text: 'Rename', onclick: async () => {
+          const name = prompt('Rename folder', folder.name);
+          if (!name || !name.trim()) return;
+          try { await api('PATCH', '/folders/' + folder.id, { name: name.trim() }); s.close(); await refresh(); } catch (e) { toast(e.message); }
+        } }),
+        h('button', { class: 'btn secondary', text: 'Add a sub-folder', onclick: () => { s.close(); createFolder(folder.id); } }),
+        h('button', { class: 'btn secondary', text: 'Move into another folder', onclick: () => { s.close(); pickFolder('Move “' + folder.name + '” into…', folder.parent_id, async (target) => {
+          try { await api('PATCH', '/folders/' + folder.id, { parent_id: target }); await refresh(); } catch (e) { toast(e.message); }
+        }, descendantIds(folder.id)); } }),
+        h('button', { class: 'btn danger', text: 'Delete folder', onclick: async () => {
+          if (!confirm('Delete “' + folder.name + '”? Its posts and sub-folders move up one level, nothing is lost.')) return;
+          try { await api('DELETE', '/folders/' + folder.id); s.close(); go(folder.parent_id ? '#/folder/' + folder.parent_id : '#/'); await refresh(); } catch (e) { toast(e.message); }
+        } }))));
+  }
+
+  function pickFolder(title, current, onPick, exclude) {
+    const list = h('ul', { class: 'pick' });
+    const add = (id, label, depth) => list.append(h('li', null, h('button', {
+      class: (id || null) === (current || null) ? 'current' : '', style: 'padding-left:' + (12 + depth * 18) + 'px',
+      onclick: () => { s.close(); onPick(id); },
+    }, label)));
+    add(null, 'Top level / Inbox', 0);
+    const walk = (parent, depth) => childrenOf(parent).forEach((f) => { if (exclude && exclude.has(f.id)) return; add(f.id, f.name, depth); walk(f.id, depth + 1); });
+    walk(null, 1);
+    const s = sheet(title, list);
+  }
+
+  /* ---------- item detail ---------- */
+  function openItem(id) {
+    const i = items.find((x) => x.id === id);
+    if (!i) { if (items.length) go('#/'); return; }
+    closeSheets();
+    const body = h('div');
+    const s = sheet(i.title || 'Saved post', body, {
+      onClose: () => { history.length > 1 && route().kind === 'item' ? history.back() : go(i.folder_id ? '#/folder/' + i.folder_id : '#/'); },
+      action: h('button', { class: 'icon-btn', 'aria-label': 'More', onclick: () => itemMenu(i) }, icon('more')),
+    });
+    fillItem(body, i);
+    if (i.status === 'processing') {
+      const t = setInterval(async () => {
+        if (!document.body.contains(s.el)) return clearInterval(t);
+        await refresh();
+        const fresh = items.find((x) => x.id === id);
+        if (fresh && fresh.status !== 'processing') { clearInterval(t); body.textContent = ''; fillItem(body, fresh); s.el.querySelector('h1').textContent = fresh.title || 'Saved post'; }
+      }, 3000);
+    }
+  }
+
+  function fillItem(body, i) {
+    const src = coverUrl(i.cover_path);
+    const media = h('div', { class: 'media' });
+    const showPlayer = () => {
+      media.textContent = '';
+      media.append(h('iframe', { src: 'https://www.instagram.com/p/' + encodeURIComponent(i.ig_code) + '/embed/', allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: true, loading: 'lazy', title: 'Instagram post' }));
+    };
+    if (i.source === 'instagram' && i.ig_code) {
+      if (src) media.append(h('img', { src, alt: '' }), h('button', { class: 'bigplay', 'aria-label': 'Play', onclick: showPlayer }, h('span', null, icon('play'))));
+      else showPlayer();
+    } else if (src) {
+      media.append(h('img', { src, alt: '' }));
+    }
+    body.append(media);
+
+    body.append(h('div', { class: 'detail-title', text: i.title || (i.status === 'processing' ? 'Reading the post…' : hostOf(i.url)) }));
+    body.append(h('div', { class: 'detail-sub' },
+      i.author ? '@' + i.author.replace(/^@/, '') + ' · ' : '',
+      h('a', { href: '#', onclick: (e) => { e.preventDefault(); moveItem(i); } }, pathLabel(i.folder_id)),
+      i.auto_filed && i.folder_id ? ' (sorted by AI – tap to change)' : ''));
+    if (i.summary) body.append(h('p', { text: i.summary, style: 'margin:10px 0 0' }));
+    if (i.tags && i.tags.length) body.append(h('div', { class: 'chips' }, i.tags.map((t) => h('button', { class: 'chip', text: t, onclick: () => { query = t; keepQuery = true; go('#/'); } }))));
+
+    if (i.status === 'processing') body.append(h('div', { class: 'notice', text: 'Reading the caption and picture… this takes a few seconds.' }));
+    if (i.error) body.append(h('div', { class: 'notice' + (i.status === 'error' ? ' err' : ''), text: i.error }));
+    if (i.status === 'needs_caption' || i.status === 'error') body.append(captionPaster(i, true));
+
+    if (i.recipe) body.append(recipePanel(i));
+    if (i.places && i.places.length) body.append(placesPanel(i.places));
+    if (i.tips && i.tips.length) body.append(h('div', { class: 'panel' }, h('h3', { text: 'Tips' }), h('ul', { class: 'tips' }, i.tips.map((t) => h('li', { text: t })))));
+
+    // Note
+    const note = h('textarea', { class: 'input', placeholder: 'Add a note…', rows: 3 });
+    note.value = i.note || '';
+    note.addEventListener('blur', async () => {
+      if (note.value === (i.note || '')) return;
+      try { const u = await api('PATCH', '/items/' + i.id, { note: note.value }); Object.assign(i, u); store.set(CACHE_KEY, { folders, items }); toast('Note saved'); } catch (e) { toast(e.message); }
+    });
+    body.append(h('div', { class: 'panel' }, h('h3', { text: 'Our note' }), note));
+
+    if (i.caption) body.append(h('div', { class: 'panel' }, h('details', null, h('summary', { text: i.source === 'instagram' ? 'Original caption' : 'Page text' }), h('div', { class: 'caption', text: i.caption.slice(0, 6000) }))));
+
+    body.append(h('div', { class: 'row', style: 'margin-top:20px' },
+      h('a', { class: 'btn secondary', href: i.url, target: '_blank', rel: 'noopener' }, i.source === 'instagram' ? 'Open on Instagram' : 'Open website'),
+      h('button', { class: 'btn secondary', text: 'Move', onclick: () => moveItem(i) })));
+  }
+
+  function recipePanel(i) {
+    const r = i.recipe;
+    const panel = h('div', { class: 'panel' });
+    panel.append(h('h3', null, 'Recipe', h('button', { class: 'link-btn', text: 'Edit', onclick: () => editRecipe(i) })));
+    const facts = [r.servings && 'Serves ' + r.servings, r.total_time && '⏱ ' + r.total_time].filter(Boolean);
+    if (facts.length) panel.append(h('div', { class: 'facts' }, facts.map((f) => h('span', { text: f }))));
+    if (r.ingredients && r.ingredients.length) {
+      panel.append(h('div', { class: 'group-name', text: 'Ingredients' }));
+      let group = null; let ul = null;
+      r.ingredients.forEach((ing) => {
+        if (!ul || (ing.group || null) !== group) {
+          group = ing.group || null;
+          if (group) panel.append(h('div', { class: 'group-name', style: 'text-transform:none;letter-spacing:0', text: group }));
+          ul = h('ul', { class: 'ingredients' }); panel.append(ul);
+        }
+        const li = h('li');
+        const cb = h('input', { type: 'checkbox', 'aria-label': ing.item, onchange: () => li.classList.toggle('done', cb.checked) });
+        li.append(cb, h('span', null, ing.quantity ? h('span', { class: 'qty', text: ing.quantity + ' ' }) : null, ing.item));
+        ul.append(li);
+      });
+    }
+    if (r.steps && r.steps.length) {
+      panel.append(h('div', { class: 'group-name', style: 'margin-top:18px', text: 'Steps' }));
+      panel.append(h('ol', { class: 'steps' }, r.steps.map((st) => h('li', { text: st }))));
+    }
+    if (r.notes) panel.append(h('p', { class: 'hint', text: r.notes }));
+    return panel;
+  }
+
+  function placesPanel(places) {
+    return h('div', { class: 'panel' }, h('h3', { text: 'Places' }), h('ul', { class: 'places' }, places.map((p) => {
+      const q = [p.name, p.area, p.city].filter(Boolean).join(', ');
+      return h('li', null,
+        h('div', { class: 'pname' }, h('a', { href: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q), target: '_blank', rel: 'noopener', text: p.name })),
+        h('div', { class: 'pmeta', text: [p.kind, p.area, p.city].filter(Boolean).join(' · ') }),
+        p.note ? h('div', { text: p.note, style: 'font-size:14px;margin-top:2px' }) : null);
+    })));
+  }
+
+  function captionPaster(i, prominent) {
+    const ta = h('textarea', { class: 'input', placeholder: 'Paste the caption (or type the recipe) here…', rows: 5 });
+    const btn = h('button', { class: 'btn', text: 'Extract from this text', onclick: async () => {
+      if (!ta.value.trim()) return ta.focus();
+      btn.disabled = true; btn.textContent = 'Working…';
+      try { const u = await api('POST', '/items/' + i.id + '/reprocess', { caption: ta.value.trim() }); Object.assign(i, u); startPolling(); openItem(i.id); }
+      catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Extract from this text'; }
+    } });
+    return h('div', { class: 'panel' }, h('h3', { text: prominent ? 'Add the caption' : 'Use different text' }),
+      h('p', { class: 'hint', style: 'margin-top:0', text: 'On Instagram: tap “…more” under the post, select the caption text and copy it.' }), ta, h('div', { style: 'margin-top:10px' }, btn));
+  }
+
+  function editRecipe(i) {
+    const r = i.recipe || { ingredients: [], steps: [] };
+    const ing = h('textarea', { class: 'input', rows: 10 });
+    ing.value = (r.ingredients || []).map((x) => (x.group ? '[' + x.group + '] ' : '') + (x.quantity ? x.quantity + ' | ' : '') + x.item).join('\n');
+    const steps = h('textarea', { class: 'input', rows: 10 });
+    steps.value = (r.steps || []).join('\n');
+    const servings = h('input', { class: 'input', value: r.servings || '' });
+    const time = h('input', { class: 'input', value: r.total_time || '' });
+    const save = h('button', { class: 'btn block', text: 'Save recipe', onclick: async () => {
+      const ingredients = ing.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+        const g = l.match(/^\[([^\]]+)\]\s*/); let rest = g ? l.slice(g[0].length) : l;
+        const parts = rest.split('|');
+        return parts.length > 1 ? { group: g ? g[1] : null, quantity: parts[0].trim() || null, item: parts.slice(1).join('|').trim() }
+          : { group: g ? g[1] : null, quantity: null, item: rest };
+      });
+      const recipe = Object.assign({}, r, { ingredients, steps: steps.value.split('\n').map((l) => l.trim()).filter(Boolean), servings: servings.value.trim() || null, total_time: time.value.trim() || null, complete: true });
+      try { const u = await api('PATCH', '/items/' + i.id, { recipe }); Object.assign(i, u); s.close(); openItem(i.id); toast('Recipe saved'); } catch (e) { toast(e.message); }
+    } });
+    const s = sheet('Edit recipe', h('div', null,
+      h('div', { class: 'row', style: 'flex-wrap:nowrap' },
+        h('div', { style: 'flex:1' }, h('label', { class: 'field', text: 'Servings' }), servings),
+        h('div', { style: 'flex:1' }, h('label', { class: 'field', text: 'Total time' }), time)),
+      h('label', { class: 'field', text: 'Ingredients – one per line' }), ing,
+      h('div', { class: 'hint', text: 'Format: “200 g | spaghetti”. Optional section: “[Sauce] 2 tbsp | soy sauce”.' }),
+      h('label', { class: 'field', text: 'Steps – one per line' }), steps,
+      h('div', { style: 'margin-top:20px' }, save)));
+  }
+
+  function moveItem(i) {
+    pickFolder('Move to…', i.folder_id, async (target) => {
+      try { const u = await api('PATCH', '/items/' + i.id, { folder_id: target }); Object.assign(i, u); store.set(CACHE_KEY, { folders, items }); toast('Moved to ' + pathLabel(target)); openItem(i.id); }
+      catch (e) { toast(e.message); }
+    });
+  }
+
+  function itemMenu(i) {
+    const s = sheet('Options', h('div', { class: 'row', style: 'flex-direction:column;align-items:stretch' },
+      h('button', { class: 'btn secondary', text: 'Rename', onclick: async () => {
+        const t = prompt('Title', i.title || ''); if (t == null) return;
+        try { const u = await api('PATCH', '/items/' + i.id, { title: t.trim() || null }); Object.assign(i, u); s.close(); openItem(i.id); } catch (e) { toast(e.message); }
+      } }),
+      h('button', { class: 'btn secondary', text: 'Move to another folder', onclick: () => { s.close(); moveItem(i); } }),
+      h('button', { class: 'btn secondary', text: 'Read the post again', onclick: async () => {
+        try { const u = await api('POST', '/items/' + i.id + '/reprocess', {}); Object.assign(i, u); s.close(); startPolling(); openItem(i.id); } catch (e) { toast(e.message); }
+      } }),
+      captionPaster(i, false),
+      h('button', { class: 'btn danger', text: 'Delete', style: 'margin-top:16px', onclick: async () => {
+        if (!confirm('Delete this saved post for both of you?')) return;
+        try { await api('DELETE', '/items/' + i.id); items = items.filter((x) => x.id !== i.id); store.set(CACHE_KEY, { folders, items }); closeSheets(); go(i.folder_id ? '#/folder/' + i.folder_id : '#/'); toast('Deleted'); }
+        catch (e) { toast(e.message); }
+      } })));
+  }
+
+  /* ---------- setup & settings ---------- */
+  function encodeSetup(c) { return btoa(unescape(encodeURIComponent(JSON.stringify({ a: c.api, c: c.code })))); }
+  function decodeSetup(s) {
+    const o = JSON.parse(decodeURIComponent(escape(atob(s.trim()))));
+    if (!o.a || !o.c) throw new Error('bad');
+    return { api: o.a, code: o.c };
+  }
+
+  async function testAndSave(c, btn) {
+    btn.disabled = true; const label = btn.textContent; btn.textContent = 'Connecting…';
+    const prev = config; config = c;
+    try { await api('GET', '/library'); store.set(CACHE_KEY, { folders: [], items: [] }); store.set(CFG_KEY, c); closeSheets(); go('#/'); await refresh(); toast('Connected'); }
+    catch (e) { config = prev; toast(e.message === 'Failed to fetch' ? 'Could not reach the server – check the address' : e.message); btn.disabled = false; btn.textContent = label; }
+  }
+
+  function setupForm(onDone) {
+    const setupCode = h('textarea', { class: 'input', rows: 3, placeholder: 'Paste the setup code from your partner…', autocapitalize: 'off', autocomplete: 'off' });
+    const apiIn = h('input', { class: 'input', type: 'url', placeholder: 'https://xxxx.supabase.co/functions/v1/api', autocapitalize: 'off', value: config ? config.api : '' });
+    const codeIn = h('input', { class: 'input', type: 'password', placeholder: 'Space code', autocapitalize: 'off', value: config ? config.code : '' });
+    const b1 = h('button', { class: 'btn block', text: 'Connect with setup code', onclick: () => {
+      let c; try { c = decodeSetup(setupCode.value); } catch (e) { return toast('That setup code doesn’t look right'); }
+      testAndSave(c, b1).then(onDone);
+    } });
+    const b2 = h('button', { class: 'btn block secondary', text: 'Connect', onclick: () => {
+      if (!apiIn.value.trim() || !codeIn.value.trim()) return toast('Fill in both fields');
+      testAndSave({ api: apiIn.value.trim(), code: codeIn.value.trim() }, b2).then(onDone);
+    } });
+    return h('div', null,
+      h('div', { class: 'panel' }, h('h3', { text: 'Got a setup code?' }), setupCode, h('div', { style: 'margin-top:10px' }, b1)),
+      h('div', { class: 'panel' }, h('h3', { text: 'Or enter the details' }),
+        h('label', { class: 'field', style: 'margin-top:0', text: 'Server address' }), apiIn,
+        h('label', { class: 'field', text: 'Space code (your shared password)' }), codeIn,
+        h('div', { style: 'margin-top:14px' }, b2)),
+      h('p', { class: 'hint' }, 'First time? Follow the ', h('a', { href: 'setup.html', target: '_blank' }, 'setup guide'), '.'));
+  }
+
+  function renderSetup() {
+    app.textContent = '';
+    app.append(
+      h('header', { class: 'topbar' }, h('div', { class: 'topbar-row' }, h('h1', { text: 'Our Library' }))),
+      h('main', null,
+        h('p', { style: 'margin:4px 0 0;color:var(--muted)', text: 'A calm, shared place for the recipes, travel tips and ideas you save – no feed, no reels rabbit hole.' }),
+        setupForm()));
+  }
+
+  function openSettings() {
+    const code = encodeSetup(config);
+    const s = sheet('Settings', h('div', null,
+      h('div', { class: 'panel' }, h('h3', { text: 'Invite your partner' }),
+        h('p', { class: 'hint', style: 'margin-top:0', text: 'Send this setup code (e.g. via AirDrop or a message). On their phone: open the app → paste it.' }),
+        h('textarea', { class: 'input', rows: 3, readonly: true, text: code }),
+        h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn', text: 'Copy setup code', onclick: async () => {
+          try { await navigator.clipboard.writeText(code); toast('Copied'); } catch (e) { toast('Select the text and copy it'); }
+        } }))),
+      h('div', { class: 'panel' }, h('h3', { text: 'Save from the Share menu' }),
+        h('p', { class: 'hint', style: 'margin-top:0' }, 'Build the “Save to our library” shortcut once using the ', h('a', { href: 'setup.html#shortcut', target: '_blank' }, 'shortcut guide'), '. You need these two values:'),
+        h('label', { class: 'field', text: 'URL' }), h('input', { class: 'input', readonly: true, value: apiBase() + '/items' }),
+        h('label', { class: 'field', text: 'Header x-space-code' }), h('input', { class: 'input', readonly: true, value: config.code })),
+      h('details', { class: 'panel' }, h('summary', { text: 'Change connection' }), setupForm(() => s.close())),
+      h('button', { class: 'btn danger block', style: 'margin-top:16px', text: 'Disconnect this device', onclick: () => {
+        if (!confirm('Disconnect this device? Your library stays saved online.')) return;
+        localStorage.removeItem(CFG_KEY); localStorage.removeItem(CACHE_KEY); config = null; folders = []; items = []; closeSheets(); render();
+      } })));
+  }
+
+  /* ================================================================ *
+   * Boot
+   * ================================================================ */
+  render();
+  refresh();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Library Setup Guide</title>
+<meta name="description" content="One-time setup for Our Library: storage, recipe AI, iPhone app and Share-menu shortcut.">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 720px; }
+  h1 { font-size: 30px; line-height: 1.15; margin: 8px 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 20px; margin: 0 0 4px; display: flex; gap: 10px; align-items: baseline; }
+  h2 .n { flex: none; width: 28px; height: 28px; border-radius: 999px; background: var(--accent); color: var(--accent-text); display: inline-grid; place-items: center; font-size: 15px; transform: translateY(-2px); }
+  .lead { color: var(--muted); margin: 0 0 8px; }
+  .step { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 18px 14px; margin-top: 16px; }
+  .step .time { color: var(--muted); font-size: 14px; margin: 0 0 10px 38px; }
+  ol, ul { padding-left: 22px; margin: 8px 0; }
+  li { margin: 7px 0; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; background: var(--surface-2); padding: 1px 6px; border-radius: 6px; word-break: break-all; }
+  .copyrow { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+  .tip { background: var(--accent-soft); border-radius: 12px; padding: 12px 14px; font-size: 15px; margin-top: 12px; }
+  .cost { background: var(--warn-soft); border-radius: 12px; padding: 12px 14px; font-size: 15px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="./">← Back to the app</a></p>
+  <h1>Set up Our Library</h1>
+  <p class="lead">One-time setup, about 25 minutes. Only one of you does steps 1–4. The other just installs the app and pastes a setup code.</p>
+
+  <section class="step">
+    <h2><span class="n">1</span>Get a Claude API key (for recipe extraction)</h2>
+    <p class="time">5 minutes</p>
+    <ol>
+      <li>Go to <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a> and create an account.</li>
+      <li>Open <strong>Billing</strong> and add a small prepaid balance, e.g. $5. There’s no subscription, and you can turn off auto-reload.</li>
+      <li>Open <strong>API Keys</strong> → <strong>Create Key</strong>, name it “library”, and copy the key (starts with <code>sk-ant-</code>). Keep it somewhere safe for step 3.</li>
+    </ol>
+    <div class="cost">The app uses <strong>Claude Haiku 5.5</strong>, which costs about 0.1 cents per saved post, so $5 lasts for thousands of saves.</div>
+  </section>
+
+  <section class="step">
+    <h2><span class="n">2</span>Create the free storage (Supabase)</h2>
+    <p class="time">5 minutes</p>
+    <ol>
+      <li>Go to <a href="https://supabase.com/dashboard" target="_blank" rel="noopener">supabase.com</a> and sign up (signing in with GitHub works). The free plan is enough, and no card is needed.</li>
+      <li>Click <strong>New project</strong>. Name it “library”, choose a region close to you, set a database password (you won’t need it again), then <strong>Create</strong>. Wait about a minute.</li>
+      <li>In the left menu open <strong>SQL Editor</strong> → <strong>New query</strong>. Paste the database setup and press <strong>Run</strong>:
+        <div class="copyrow"><button class="btn" data-copy="supabase/schema.sql">Copy database setup</button></div>
+        It should say “Success”. This creates your folders (Cuisine → Asian, Italian…, Travel, Design, Fashion). You can rename them in the app later.</li>
+    </ol>
+  </section>
+
+  <section class="step">
+    <h2><span class="n">3</span>Add the server function</h2>
+    <p class="time">5 minutes</p>
+    <ol>
+      <li>In Supabase open <strong>Edge Functions</strong> → <strong>Deploy a new function</strong> → <strong>Via Editor</strong>.</li>
+      <li>Name it exactly <code>api</code>. Delete the example code and paste the server code:
+        <div class="copyrow"><button class="btn" data-copy="supabase/functions/api/index.ts">Copy server code</button></div>
+        Then click <strong>Deploy</strong>.</li>
+      <li>Open the function’s <strong>Details/Settings</strong> and turn <strong>off</strong> “Enforce JWT verification” (sometimes called “Verify JWT”). The app uses your space code instead. Save.</li>
+      <li>Go to <strong>Edge Functions → Secrets</strong> and add two secrets:
+        <ul>
+          <li><code>ANTHROPIC_API_KEY</code> = the key from step 1</li>
+          <li><code>SPACE_CODE</code> = your shared password. Use this randomly generated one:
+            <div class="copyrow"><span class="mono" id="gen"></span><button class="btn secondary" id="copyGen">Copy</button></div></li>
+        </ul></li>
+      <li>Your <strong>server address</strong> is shown on the function’s page. It looks like
+        <code>https://abcdefgh.supabase.co/functions/v1/api</code></li>
+    </ol>
+  </section>
+
+  <section class="step">
+    <h2><span class="n">4</span>Install the app on your iPhone</h2>
+    <p class="time">2 minutes</p>
+    <ol>
+      <li>Open <a href="./">tkunauer.github.io/library</a> in <strong>Safari</strong>.</li>
+      <li>Tap <strong>Share</strong> → <strong>Add to Home Screen</strong> → make sure “Open as Web App” is on → <strong>Add</strong>.</li>
+      <li>Open <strong>Library</strong> from your home screen and enter the server address and space code.</li>
+      <li>In the app tap ⚙︎ → <strong>Copy setup code</strong> and send it to your partner, e.g. via AirDrop or a message.</li>
+    </ol>
+    <div class="tip"><strong>Your partner:</strong> only needs step 4 (Add to Home Screen) and then pastes the setup code into the app. Done.</div>
+  </section>
+
+  <section class="step" id="shortcut">
+    <h2><span class="n">5</span>“Save to our library” in the Share menu</h2>
+    <p class="time">5 minutes, on each iPhone</p>
+    <p>This lets you save from Instagram, Safari, TikTok or any recipe site with two taps. In the Library app, ⚙︎ Settings shows the two values you need.</p>
+    <ol>
+      <li>Open the <strong>Shortcuts</strong> app → <strong>+</strong> (new shortcut). Rename it <strong>Save to our library</strong>.</li>
+      <li>Tap the <strong>ⓘ</strong> / settings button and turn on <strong>Show in Share Sheet</strong>. Set the accepted types to <strong>URLs</strong> and <strong>Text</strong> only. Set “If there’s no input” to <strong>Get Clipboard</strong>.</li>
+      <li>Add the action <strong>Get Contents of URL</strong>:
+        <ul>
+          <li>URL: your server address followed by <code>/items</code>. Settings in the app shows the full URL.</li>
+          <li>Tap <strong>Show More</strong>. Method: <strong>POST</strong>.</li>
+          <li>Headers: add <code>x-space-code</code> with your space code as the value.</li>
+          <li>Request Body: <strong>JSON</strong>. Add a field with key <code>text</code>, type <strong>Text</strong>, and choose the <strong>Shortcut Input</strong> variable as the value.</li>
+        </ul></li>
+      <li>Add the action <strong>Show Notification</strong> with the text “Saved ✓”.</li>
+      <li>Done. Test it: in Instagram tap <strong>Share</strong> on a reel → <strong>Share to…</strong> / <strong>More</strong> → <strong>Save to our library</strong>.</li>
+    </ol>
+    <div class="tip">New saves land in the right folder automatically when the AI finds a good match. Otherwise they go to the <strong>Inbox</strong>. Recipes, places and tips are extracted within a few seconds.</div>
+  </section>
+
+  <section class="step">
+    <h2><span class="n">6</span>Optional: lock Instagram for each other</h2>
+    <p class="time">3 minutes</p>
+    <ol>
+      <li>Settings → <strong>Screen Time</strong> → <strong>App Limits</strong> → <strong>Add Limit</strong> → Instagram → e.g. 10 minutes a day.</li>
+      <li>Set a <strong>Screen Time passcode</strong>, and let your partner type it, so neither of you can extend your own limit.</li>
+    </ol>
+    <p>The Share button inside Instagram keeps working within those minutes, so you can still save the good stuff.</p>
+  </section>
+
+  <section class="step">
+    <h2>Good to know</h2>
+    <ul>
+      <li>Recipes that are only <strong>spoken</strong> in a video can’t be read automatically. Open the post, tap “Add the caption” or Edit, and type them in.</li>
+      <li>If Instagram blocks reading a caption, the post shows “Needs caption”. Paste the caption text and it’s extracted right away.</li>
+      <li>Videos play inside the app with Instagram’s official player. Only public posts can be shown this way.</li>
+      <li>Anyone who has the space code can see and change the library, so only share it with each other.</li>
+    </ul>
+  </section>
+</main>
+<script>
+  (function () {
+    var bytes = new Uint8Array(18); crypto.getRandomValues(bytes);
+    var code = Array.from(bytes, function (b) { return 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]; }).join('').replace(/(.{6})(?!$)/g, '$1-');
+    document.getElementById('gen').textContent = code;
+    function copy(text, btn) {
+      var done = function () { var t = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(function () { btn.textContent = t; }, 1600); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { fallback(text); done(); });
+      else { fallback(text); done(); }
+    }
+    function fallback(text) { var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); }
+    document.getElementById('copyGen').addEventListener('click', function (e) { copy(code, e.currentTarget); });
+    document.querySelectorAll('[data-copy]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        // Safari requires the clipboard write to start inside the tap, so pass a promise via ClipboardItem when available.
+        var url = btn.getAttribute('data-copy');
+        var p = fetch(url, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(); return r.text(); });
+        if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+          navigator.clipboard.write([new ClipboardItem({ 'text/plain': p.then(function (t) { return new Blob([t], { type: 'text/plain' }); }) })])
+            .then(function () { var t = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(function () { btn.textContent = t; }, 1600); })
+            .catch(function () { p.then(function (t) { copy(t, btn); }); });
+        } else p.then(function (t) { copy(t, btn); }).catch(function () { btn.textContent = 'Could not load – open the file on GitHub'; });
+      });
+    });
+  })();
+</script>
+</body>
+</html>
