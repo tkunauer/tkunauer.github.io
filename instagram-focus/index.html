@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instagram Focus</title>
+<meta name="description" content="Use Instagram on purpose: search and saved posts only. No feed, no Reels tab, no Explore, a daily time limit.">
+<style>
+  :root { --bg:#faf8f5; --card:#fff; --text:#1d1b19; --muted:#6b655e; --line:#e6e1da; --accent:#2f6f5e; --accent-text:#fff; --chip:#efeae3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151413; --card:#1f1d1b; --text:#f2eee9; --muted:#a39b92; --line:#34302c; --accent:#7cc4ad; --accent-text:#10201b; --chip:#2a2724; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 48px 16px 80px; }
+  h1 { font-size: 32px; line-height:1.15; margin:0 0 8px; letter-spacing:-0.01em; }
+  h2 { font-size: 20px; margin: 40px 0 12px; }
+  h3 { font-size: 16px; margin: 0 0 8px; }
+  p, li { color: var(--text); }
+  .lead { color: var(--muted); font-size: 18px; margin: 0 0 24px; }
+  .btn { display:inline-block; background:var(--accent); color:var(--accent-text); padding:12px 18px; border-radius:12px; font-weight:600; text-decoration:none; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:18px 20px; margin: 12px 0; }
+  ol, ul { padding-left: 22px; margin: 0; }
+  li { margin: 6px 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+  code { background: var(--chip); padding: 1px 6px; border-radius: 6px; font-size: 14px; }
+  a { color: var(--accent); }
+  .grid { display:grid; gap:12px; grid-template-columns: 1fr; }
+  @media (min-width: 640px) { .grid { grid-template-columns: 1fr 1fr; } }
+  .warn { border-left: 4px solid var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Instagram Focus</h1>
+  <p class="lead">Open Instagram, search for what you need, look at your saved posts, and leave. No feed, no Reels tab, no Explore, no Stories, and a daily time limit.</p>
+  <p><a class="btn" href="instagram-focus.user.js">Install the script</a></p>
+  <p class="muted">Install a userscript manager first (steps below), then tap this button.</p>
+
+  <h2>What it does</h2>
+  <div class="grid">
+    <div class="card"><h3>Allowed</h3><ul>
+      <li>Keyword search, e.g. “Buenos Aires restaurants”</li>
+      <li>Hashtags (<code>#asado</code>) and accounts (<code>@name</code>)</li>
+      <li>Single posts and single reels</li>
+      <li>Profiles and your saved collections</li>
+    </ul></div>
+    <div class="card"><h3>Removed</h3><ul>
+      <li>Home feed, Reels tab and swipe-to-next reels</li>
+      <li>Explore grid and Stories</li>
+      <li>Post, message and notification buttons</li>
+      <li>Everything after your daily limit (default 20 min)</li>
+    </ul></div>
+  </div>
+  <p class="muted">Raising the daily limit only takes effect the next day. Once a day you can add 5 extra minutes.</p>
+
+  <h2>Install</h2>
+
+  <div class="card">
+    <h3>iPhone / iPad (Safari)</h3>
+    <ol>
+      <li>Install the free <strong>Userscripts</strong> app from the App Store.</li>
+      <li>Go to Settings → Apps → Safari → Extensions → Userscripts, turn it on, and allow it on <code>instagram.com</code>.</li>
+      <li>Open this page in Safari, tap <strong>Install the script</strong>, then tap the puzzle-piece (extensions) icon → Userscripts → Install.</li>
+      <li>Delete the Instagram app. Open <code>instagram.com</code> in Safari and add it as a bookmark or favourite.</li>
+    </ol>
+    <p class="muted">Don’t use “Add to Home Screen” as a web app. Web apps don’t run Safari extensions, so the script wouldn’t load.</p>
+  </div>
+
+  <div class="card">
+    <h3>Android (Firefox)</h3>
+    <ol>
+      <li>Install <strong>Firefox</strong>, then add the <strong>Violentmonkey</strong> or <strong>Tampermonkey</strong> add-on from Firefox’s add-ons menu.</li>
+      <li>Open this page in Firefox and tap <strong>Install the script</strong> → Confirm.</li>
+      <li>Delete the Instagram app and use <code>instagram.com</code> in Firefox.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h3>Computer (Chrome, Edge, Firefox, Safari)</h3>
+    <ol>
+      <li>Install <strong>Tampermonkey</strong> or <strong>Violentmonkey</strong> for your browser.</li>
+      <li>In Chrome or Edge, open the extension’s details and turn on <strong>Allow user scripts</strong> (newer versions require this).</li>
+      <li>Click <strong>Install the script</strong> → Install.</li>
+    </ol>
+  </div>
+
+  <h2>Using it together</h2>
+  <div class="card">
+    <p><strong>Simplest option: share one “reader” account.</strong> Create a new Instagram account just for this, follow only accounts you both like, and log into it on all your phones and computers. Your saved collections (Recipes, Travel, Restaurants, Design…) are then shared and stay in sync everywhere. Never post from it.</p>
+    <p>Then open Settings at the bottom of the Focus screen and enter the account’s username to get a one-tap link to your saved posts.</p>
+  </div>
+
+  <h2>Good to know</h2>
+  <div class="card warn">
+    <ul>
+      <li>The daily limit is counted <strong>per browser</strong>. Your phone and your laptop each have their own limit.</li>
+      <li>It works best with Instagram set to English, German or Spanish, since some buttons are recognised by their label.</li>
+      <li>Instagram changes its website regularly. If something reappears, it’s usually a quick fix to the script.</li>
+      <li>If Instagram’s own search doesn’t find much, use “Search Instagram posts via Google instead” on the Focus screen. It often finds better reels for specific places.</li>
+    </ul>
+  </div>
+</main>
+</body>
+</html>
