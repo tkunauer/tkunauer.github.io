@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.8.0
+// @version      2.9.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -24,6 +24,7 @@
   /* ------------------------------------------------------------------ *
    * Settings & daily usage (stored in this browser only)
    * ------------------------------------------------------------------ */
+  const VERSION = '2.9.0'; // keep in sync with @version above
   const KEY = 'igFocus.v1';
   const BONUS_SECONDS = 5 * 60;
   const DEFAULTS = {
@@ -293,36 +294,10 @@
     @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 20px; transform: none; } }
     .igf-tile { position: relative !important; isolation: isolate; } /* our buttons stay below Instagram's bottom bar */
     .igf-add {
-      position: absolute; left: 46px; bottom: 6px; z-index: 5; width: 34px; height: 34px; border-radius: 999px; border: 0;
+      position: absolute; left: 6px; bottom: 6px; z-index: 5; width: 34px; height: 34px; border-radius: 999px; border: 0;
       background: rgba(201,100,66,.95); color: #fff; font: 700 22px/34px -apple-system, sans-serif; text-align: center; padding: 0;
       box-shadow: 0 1px 6px rgba(0,0,0,.35); cursor: pointer;
     }
-    .igf-peek {
-      position: absolute; left: 6px; bottom: 6px; z-index: 5; width: 34px; height: 34px; border-radius: 999px; border: 0; padding: 0;
-      background: rgba(0,0,0,.6); color: #fff; font: 700 14px/34px -apple-system, sans-serif; text-align: center; cursor: pointer;
-      box-shadow: 0 1px 6px rgba(0,0,0,.35);
-    }
-    #igf-preview {
-      position: fixed; inset: 0; z-index: 2147483646; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center;
-      font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-    #igf-preview .igf-pv-sheet {
-      width: 100%; max-width: 520px; background: #141312; color: #f2eee9; border-radius: 18px 18px 0 0;
-      padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px)); max-height: 92vh; display: flex; flex-direction: column; gap: 10px;
-    }
-    #igf-preview .igf-pv-media { position: relative; background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; height: min(62vh, 560px); }
-    #igf-preview .igf-pv-media video, #igf-preview .igf-pv-media img, #igf-preview .igf-pv-media iframe { width: 100%; height: 100%; object-fit: contain; border: 0; background: #000; }
-    #igf-preview .igf-pv-dots { position: absolute; left: 0; right: 0; top: 8px; display: flex; gap: 4px; padding: 0 10px; pointer-events: none; }
-    #igf-preview .igf-pv-dots span { flex: 1; height: 3px; border-radius: 2px; background: rgba(255,255,255,.35); }
-    #igf-preview .igf-pv-dots span.on { background: #fff; }
-    #igf-preview .igf-pv-hint { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: rgba(0,0,0,.6); color: #fff; font-size: 12px; padding: 5px 10px; border-radius: 999px; pointer-events: none; white-space: nowrap; }
-    #igf-preview .igf-pv-cap { font-size: 14px; color: #cfc8c0; max-height: 4.2em; overflow: hidden; }
-    #igf-preview .igf-pv-cap b { color: #fff; }
-    #igf-preview .igf-pv-row { display: flex; gap: 8px; }
-    #igf-preview .igf-pv-row > * { flex: 1; border: 0; border-radius: 12px; padding: 12px; font: 700 15px/1 -apple-system, sans-serif; text-align: center; text-decoration: none; cursor: pointer; background: #2a2724; color: #fff; }
-    #igf-preview .igf-pv-row .igf-pv-save { background: #c96442; }
-    #igf-preview .igf-pv-row .igf-pv-save.igf-done { background: #2f6f5e; }
-    #igf-preview .igf-pv-row .igf-pv-close { flex: 0 0 48px; }
     .igf-inline { position: absolute; inset: 0; z-index: 3; pointer-events: none; background: #000; overflow: hidden; }
     .igf-inline video, .igf-inline img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .igf-inline .igf-pv-dots { position: absolute; left: 0; right: 0; top: 5px; display: flex; gap: 3px; padding: 0 6px; }
@@ -501,7 +476,7 @@
       settingsPanel(s),
 
       el('p', { class: 'igf-muted', style: 'margin-top:24px' }, [
-        'Not logged in? ',
+        'Instagram Focus ' + VERSION + ' · Not logged in? ',
         el('a', { href: '/accounts/login/', style: 'color:inherit', text: 'Log in' }),
       ]),
     ]);
@@ -699,9 +674,6 @@
           add.disabled = false; if (ok) { add.classList.add('igf-done'); add.textContent = '✓'; }
         }, true);
         a.appendChild(add);
-        const peek = el('button', { class: 'igf-peek', type: 'button', 'aria-label': 'Quick preview', text: '▶' });
-        peek.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openPreview(code, a.getAttribute('href'), img); }, true);
-        a.appendChild(peek);
         if (!(code in verdicts) && isGridPage()) pending.set(code, img.getAttribute('alt') || '');
       }
       const v = verdicts[code];
@@ -770,7 +742,7 @@
   function onVideoTap(e) {
     if (classify(location.pathname).type !== 'allow' || document.getElementById('igf-root')) return;
     // Our own buttons and real links (profile names, hashtags) keep working.
-    if (e.target && e.target.closest && e.target.closest('#igf-save, #igf-pill, #igf-filterbar, #igf-preview, .igf-add, .igf-peek, a[href]')) return;
+    if (e.target && e.target.closest && e.target.closest('#igf-save, #igf-pill, #igf-filterbar, .igf-add, a[href]')) return;
     const v = videoAt(e.clientX, e.clientY);
     if (!v) return;
     e.preventDefault(); e.stopPropagation();
@@ -809,96 +781,6 @@
       .filter((x) => x.video || x.image);
     return { slides, caption: (it.caption && it.caption.text) || '', user: (it.user && it.user.username) || '' };
   }
-  let pvTimer = null;
-  function closePreview() {
-    clearInterval(pvTimer); pvTimer = null;
-    const p = document.getElementById('igf-preview');
-    if (p) { p.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch (e) { /* ignore */ } }); p.remove(); }
-  }
-  async function openPreview(code, href, img) {
-    closePreview();
-    pauseMedia();
-    const media = el('div', { class: 'igf-pv-media' }, [img ? el('img', { src: img.currentSrc || img.src, alt: '' }) : null]);
-    const cap = el('div', { class: 'igf-pv-cap', text: 'Loading preview…' });
-    const save = el('button', { class: 'igf-pv-save' + (savedCodes.has(code) ? ' igf-done' : ''), type: 'button', text: savedCodes.has(code) ? '✓ Saved' : '＋ Save' });
-    const sheet = el('div', { class: 'igf-pv-sheet' }, [
-      media, cap,
-      el('div', { class: 'igf-pv-row' }, [
-        el('a', { href: postUrl(code, href).replace('https://www.instagram.com', ''), text: 'Open' }),
-        save,
-        el('button', { class: 'igf-pv-close', type: 'button', 'aria-label': 'Close', text: '✕', on: { click: closePreview } }),
-      ]),
-    ]);
-    const wrap = el('div', { id: 'igf-preview' }, [sheet]);
-    wrap.addEventListener('click', (e) => { if (e.target === wrap) closePreview(); });
-    document.body.appendChild(wrap);
-    let data = null;
-    save.addEventListener('click', async () => {
-      if (save.disabled || savedCodes.has(code)) return;
-      save.disabled = true; save.textContent = 'Saving…';
-      const extra = { fallback_text: (data && data.caption) || (img && img.getAttribute('alt')) || null, author: (data && data.user) || null,
-        image_url: (data && data.slides[0] && data.slides[0].image) || (img && (img.currentSrc || img.src)) || null,
-        video_url: (data && data.slides[0] && data.slides[0].video) || null };
-      const ok = await saveToLibrary(code, href, extra);
-      save.disabled = false;
-      if (ok) { save.classList.add('igf-done'); save.textContent = '✓ Saved'; scanTiles(); } else save.textContent = '＋ Save';
-    });
-    try {
-      data = await fetchMediaCached(code);
-    } catch (e) {
-      // Fallback: Instagram's official embed player.
-      if (!document.body.contains(wrap)) return;
-      media.textContent = '';
-      media.appendChild(el('iframe', { src: '/p/' + code + '/embed/captioned/', allow: 'autoplay; encrypted-media', title: 'Instagram post' }));
-      cap.textContent = '';
-      return;
-    }
-    if (!document.body.contains(wrap)) return;
-    cap.textContent = '';
-    if (data.user) cap.appendChild(el('b', { text: '@' + data.user + ' ' }));
-    cap.appendChild(document.createTextNode(data.caption.slice(0, 300)));
-    showSlides(media, data.slides);
-  }
-  function showSlides(media, slides) {
-    media.textContent = '';
-    if (!slides.length) return;
-    const dots = el('div', { class: 'igf-pv-dots' });
-    const hint = el('div', { class: 'igf-pv-hint' });
-    media.append(dots);
-    const setDots = (n, on) => { dots.textContent = ''; for (let i = 0; i < n; i++) dots.appendChild(el('span', { class: i === on ? 'on' : '' })); };
-    if (slides.length === 1 && slides[0].video) {
-      // Reel: jump through a few points of the video, muted, then loop.
-      const v = el('video', { src: slides[0].video, muted: '', playsinline: '', autoplay: '', preload: 'auto' });
-      v.muted = true;
-      media.prepend(v);
-      hint.textContent = 'Quick look · tap for sound & full screen';
-      media.append(hint);
-      const POINTS = [0.04, 0.22, 0.4, 0.58, 0.76, 0.9];
-      let step = 0, skimming = true;
-      const jump = () => {
-        if (!skimming || !isFinite(v.duration) || !v.duration) return;
-        try { v.currentTime = POINTS[step] * v.duration; } catch (e) { /* ignore */ }
-        setDots(POINTS.length, step);
-        step = (step + 1) % POINTS.length;
-      };
-      v.addEventListener('loadedmetadata', () => { jump(); v.play().catch(() => {}); });
-      pvTimer = setInterval(jump, 1700);
-      v.addEventListener('click', (e) => {
-        e.preventDefault(); e.stopPropagation();
-        skimming = false; clearInterval(pvTimer); pvTimer = null; hint.remove(); dots.textContent = '';
-        v.muted = false; v.currentTime = 0; v.play().catch(() => {}); enterFullscreen(v);
-      });
-      return;
-    }
-    // Carousel or photo: cycle through the pictures (a video slide shows its cover).
-    const im = el('img', { alt: '' });
-    media.prepend(im);
-    let i = 0;
-    const show = () => { im.src = slides[i].image || ''; setDots(slides.length > 1 ? slides.length : 0, i); i = (i + 1) % slides.length; };
-    show();
-    if (slides.length > 1) pvTimer = setInterval(show, 1700);
-  }
-
   // Automatic previews: every visible result plays a short silent preview by itself.
   // Look-ups run one after another (about two per second), at most AUTO_MAX per search page,
   // and only for results on screen – so it stays calm for Instagram and for the phone.
@@ -953,7 +835,7 @@
     const s = load();
     const page = location.pathname + location.search;
     if (page !== auto.page) { stopInline(); auto = { page, used: 0, busy: false, last: 0, live: new Map() }; }
-    if (s.autoPreview === false || !isGridPage() || document.getElementById('igf-preview') || document.getElementById('igf-root') || document.visibilityState !== 'visible') { stopInline(); return; }
+    if (s.autoPreview === false || !isGridPage() || document.getElementById('igf-root') || document.visibilityState !== 'visible') { stopInline(); return; }
     const want = visibleTiles().slice(0, AUTO_LIVE);
     const wantSet = new Set(want);
     Array.from(auto.live.keys()).forEach((a) => { if (!wantSet.has(a) || !a.isConnected) stopTile(a); });
