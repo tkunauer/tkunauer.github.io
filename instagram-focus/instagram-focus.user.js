@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.1.0
+// @version      2.2.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -282,12 +282,12 @@
     }
     #igf-toast.igf-show { opacity: 1; transform: translate(-50%, 0); }
     #igf-save {
-      position: fixed; left: 12px; bottom: 76px; z-index: 2147483645; border: 0; border-radius: 999px; padding: 11px 16px;
-      background: #c96442; color: #fff; font: 700 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      box-shadow: 0 2px 12px rgba(0,0,0,.3); cursor: pointer;
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 2147483645;
+      border: 0; border-radius: 999px; padding: 9px 14px; background: #c96442; color: #fff; white-space: nowrap;
+      font: 700 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; cursor: pointer;
     }
     #igf-save.igf-done { background: #2f6f5e; }
-    @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 150px; } }
+    @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 20px; transform: none; } }
     .igf-tile { position: relative !important; }
     .igf-add {
       position: absolute; right: 6px; bottom: 6px; z-index: 5; width: 34px; height: 34px; border-radius: 999px; border: 0;
@@ -302,16 +302,6 @@
       background: rgba(29,27,25,.9); color: #fff; border-radius: 999px; padding: 6px 6px 6px 12px; max-width: calc(100vw - 24px);
       font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
-    #igf-vc {
-      position: fixed; left: 12px; right: 12px; bottom: 132px; z-index: 2147483644; display: flex; align-items: center; gap: 6px;
-      max-width: 560px; margin: 0 auto; background: rgba(29,27,25,.88); color: #fff; border-radius: 14px; padding: 6px 8px;
-      font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-user-select: none; user-select: none;
-      box-shadow: 0 2px 10px rgba(0,0,0,.35);
-    }
-    #igf-vc button { border: 0; background: rgba(255,255,255,.16); color: #fff; border-radius: 9px; min-width: 38px; height: 34px; padding: 0 6px; font: inherit; font-size: 13px; cursor: pointer; }
-    #igf-vc input[type=range] { flex: 1; min-width: 40px; accent-color: #c96442; height: 28px; margin: 0; }
-    #igf-vc .igf-t { min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; }
-    @media (min-width: 768px) { #igf-vc { bottom: 76px; } }
     #igf-filterbar button { border: 0; border-radius: 999px; padding: 6px 10px; background: #fff; color: #1d1b19; font: inherit; cursor: pointer; }
   `;
 
@@ -522,6 +512,7 @@
       document.body.appendChild(p);
     }
     const label = '◎ ' + fmtMin(secondsLeft(load())) + ' left';
+    p.style.display = secondsLeft(load()) <= 5 * 60 ? '' : 'none';
     if (p.textContent !== label) p.textContent = label;
   }
 
@@ -582,14 +573,14 @@
         const c = currentPostCode(); if (!c || b.disabled) return;
         b.disabled = true; b.textContent = 'Saving…';
         const ok = await saveToLibrary(c, location.pathname, pageData(c));
-        b.disabled = false; renderSaveButton(); if (!ok) b.textContent = '＋ Save to library';
+        b.disabled = false; renderSaveButton(); if (!ok) b.textContent = '＋ Save';
       });
       document.body.appendChild(b);
     }
     const done = savedCodes.has(code);
     b.dataset.code = code;
     b.classList.toggle('igf-done', done);
-    const label = done ? '✓ In your library' : '＋ Save to library';
+    const label = done ? '✓ Saved' : '＋ Save';
     if (b.textContent !== label && !b.disabled) b.textContent = label;
   }
 
@@ -673,11 +664,6 @@
   /* ------------------------------------------------------------------ *
    * Video controls: seek bar, jump ±10 s, full screen (native iOS player)
    * ------------------------------------------------------------------ */
-  function fmtTime(t) {
-    if (!isFinite(t)) return '0:00';
-    t = Math.max(0, Math.floor(t));
-    return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
-  }
   function enterFullscreen(v) {
     try {
       if (v.webkitEnterFullscreen) { v.webkitEnterFullscreen(); return; } // iPhone: native player with scrubbing
@@ -685,65 +671,26 @@
       if (v.webkitRequestFullscreen) v.webkitRequestFullscreen();
     } catch (e) { /* ignore */ }
   }
-  function stop(e) { e.stopPropagation(); }
-  let vcVideo = null;
-  let vcDragging = false;
-  function mainVideo() {
-    // The video that covers most of the screen right now.
-    let best = null, bestArea = 0;
-    const vw = window.innerWidth, vh = window.innerHeight;
+  // Tap on a video: open it in the phone's own full-screen player (seek bar, ±15 s, rotate).
+  function videoAt(x, y) {
+    let hit = null;
     document.querySelectorAll('video').forEach((v) => {
       const r = v.getBoundingClientRect();
-      const w = Math.min(r.right, vw) - Math.max(r.left, 0), h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
-      const area = w > 0 && h > 0 ? w * h : 0;
-      if (area > bestArea && r.width >= 120) { best = v; bestArea = area; }
+      if (r.width >= 120 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) hit = v;
     });
-    return bestArea > vw * vh * 0.12 ? best : null;
+    return hit;
   }
-  function vcSync() {
-    const bar = document.getElementById('igf-vc'), v = vcVideo;
-    if (!bar || !v) return;
-    bar.querySelector('[data-k=play]').textContent = v.paused ? '▶' : '❚❚';
-    bar.querySelector('.igf-t').textContent = fmtTime(v.currentTime);
-    const range = bar.querySelector('input');
-    if (!vcDragging && v.duration) range.value = String(Math.round(v.currentTime / v.duration * 1000));
+  function onVideoTap(e) {
+    if (classify(location.pathname).type !== 'allow' || document.getElementById('igf-root')) return;
+    // Our own buttons and real links (profile names, hashtags) keep working.
+    if (e.target && e.target.closest && e.target.closest('#igf-save, #igf-pill, #igf-filterbar, .igf-add, a[href]')) return;
+    const v = videoAt(e.clientX, e.clientY);
+    if (!v) return;
+    e.preventDefault(); e.stopPropagation();
+    v.muted = false;
+    const p = v.play(); if (p && p.catch) p.catch(() => {});
+    enterFullscreen(v);
   }
-  function buildVideoBar() {
-    const btn = (k, label, text, fn) => el('button', { type: 'button', 'data-k': k, 'aria-label': label, text, on: { click: (e) => { stop(e); e.preventDefault(); if (vcVideo) fn(vcVideo); vcSync(); } } });
-    const jump = (v, d) => { try { v.currentTime = Math.min(Math.max(0, v.currentTime + d), v.duration || 0); } catch (e) { /* ignore */ } };
-    const range = el('input', { type: 'range', min: '0', max: '1000', value: '0', 'aria-label': 'Position' });
-    range.addEventListener('input', (e) => {
-      stop(e); vcDragging = true;
-      const v = vcVideo;
-      if (v && v.duration) { v.currentTime = Number(range.value) / 1000 * v.duration; vcSync(); }
-    });
-    range.addEventListener('change', () => { vcDragging = false; });
-    const bar = el('div', { id: 'igf-vc' }, [
-      btn('back', 'Back 10 seconds', '−10', (v) => jump(v, -10)),
-      btn('play', 'Play or pause', '▶', (v) => { if (v.paused) { v.muted = false; v.play().catch(() => {}); } else v.pause(); }),
-      btn('fwd', 'Forward 10 seconds', '+10', (v) => jump(v, 10)),
-      range,
-      el('span', { class: 'igf-t', text: '0:00' }),
-      btn('full', 'Full screen', '⛶', (v) => { v.muted = false; enterFullscreen(v); }),
-    ]);
-    ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup'].forEach((t) => bar.addEventListener(t, stop));
-    return bar;
-  }
-  function updateVideoBar() {
-    const v = mainVideo();
-    let bar = document.getElementById('igf-vc');
-    if (!v) { if (bar) bar.remove(); vcVideo = null; return; }
-    if (!bar) { bar = buildVideoBar(); document.body.appendChild(bar); }
-    if (v !== vcVideo) {
-      vcVideo = v;
-      if (!v.dataset.igfVc) {
-        v.dataset.igfVc = '1';
-        ['timeupdate', 'play', 'pause', 'loadedmetadata', 'seeked'].forEach((t) => v.addEventListener(t, () => { if (v === vcVideo) vcSync(); }));
-      }
-    }
-    vcSync();
-  }
-  function removeVideoBar() { const b = document.getElementById('igf-vc'); if (b) b.remove(); vcVideo = null; }
 
   function loginVisible() {
     return !!document.querySelector('input[type="password"], input[name="password"], form#loginForm, a[href^="/accounts/login"][role="button"]')
@@ -767,7 +714,7 @@
     await takeSetupFromHash();
     update(true);
     setInterval(() => { if (classify(location.pathname).type === 'allow') { scanTiles(); renderSaveButton(); } }, 800);
-    setInterval(() => { if (classify(location.pathname).type === 'allow' && !document.getElementById('igf-root')) updateVideoBar(); else removeVideoBar(); }, 400);
+    document.addEventListener('click', onVideoTap, true);
     setInterval(tick, 1000);
     // Instagram is a single-page app: catch in-app navigation quickly.
     let seen = location.href;
