@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.10.2
+// @version      2.10.3
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.10.2'; // keep in sync with @version above
+  const VERSION = '2.10.3'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -819,6 +819,18 @@
     });
     return out.sort((x, y) => x.d - y.d).map((x) => x.a);
   }
+  // The link itself can be an inline element with almost no height (Instagram sizes the
+  // picture's wrapper, not the link). Put the preview on the biggest box around the picture.
+  function previewHost(a) {
+    const img = a.querySelector('img');
+    const cands = [a];
+    for (let n = img && img.parentElement; n && n !== a; n = n.parentElement) cands.push(n);
+    let best = a, area = 0;
+    for (const n of cands) { const r = n.getBoundingClientRect(); if (r.height > 20 && r.width * r.height > area) { area = r.width * r.height; best = n; } }
+    if (getComputedStyle(best).position === 'static') best.style.position = 'relative';
+    best.style.overflow = 'hidden';
+    return best;
+  }
   function playInline(a, data) {
     const slides = data.slides;
     const isVideo = slides.length === 1 && slides[0].video;
@@ -848,7 +860,7 @@
       show();
       setTimeout(() => { if (box.isConnected) timer = setInterval(show, 1600); }, offset);
     }
-    a.appendChild(box);
+    previewHost(a).appendChild(box);
     auto.live.set(a, () => { clearInterval(timer); box.querySelectorAll('video').forEach((v) => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* ignore */ } }); box.remove(); });
   }
   function autoPreviewTick() {
