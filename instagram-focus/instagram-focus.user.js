@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.10.1
+// @version      2.10.2
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.10.1'; // keep in sync with @version above
+  const VERSION = '2.10.2'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -298,6 +298,13 @@
     #igf-save.igf-done { background: #2f6f5e; }
     @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 20px; transform: none; } }
     .igf-tile { position: relative !important; isolation: isolate; } /* our buttons stay below Instagram's bottom bar */
+    /* Preview layer: sits exactly on top of the thumbnail and never changes the tile's size. */
+    .igf-tile { overflow: hidden !important; }
+    .igf-inline { position: absolute !important; inset: 0 !important; z-index: 3; pointer-events: none; background: #000; overflow: hidden !important; }
+    .igf-inline video, .igf-inline img { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; max-width: none !important; object-fit: cover !important; display: block !important; }
+    .igf-inline .igf-pv-dots { position: absolute; left: 0; right: 0; top: 5px; z-index: 1; display: flex; gap: 3px; padding: 0 6px; }
+    .igf-inline .igf-pv-dots span { flex: 1; height: 2px; border-radius: 2px; background: rgba(255,255,255,.4); }
+    .igf-inline .igf-pv-dots span.on { background: #fff; }
     .igf-off { opacity: .14; filter: grayscale(1); transition: opacity .2s; }
     .igf-off:hover { opacity: .6; }
     #igf-filterbar {
