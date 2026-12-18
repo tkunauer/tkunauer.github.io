@@ -161,7 +161,7 @@
     return {
       id: 'int' + (++demoId) + Date.now(), name, goal, status: 'active', folder_id: null, created_at: new Date().toISOString(),
       plan: {
-        starter: ['Lass dir das Rad im Fachhandel einstellen (Bike-Fitting) – das spart Knie und Rücken.', 'Fang mit 2–3 lockeren Ausfahrten pro Woche à 60–90 Minuten an, Tempo so, dass du noch reden kannst.', 'Im Lavanttal sind die Radwege Richtung St. Paul flach genug für den Einstieg, die Koralpe kommt später.'],
+        starter: ['Lass dir das Rad im Fachhandel einstellen (Bike-Fitting) – das spart Knie und Rücken.', 'Fang mit 2–3 lockeren Ausfahrten pro Woche à 60–90 Minuten an, Tempo so, dass du noch reden kannst.', 'Plane die ersten Runden flach und ohne viel Verkehr – Höhenmeter kommen nach ein paar Wochen von selbst.'],
         searches: [{ q: 'rennrad anfänger tipps', why: 'Einstieg' }, { q: 'road cycling beginner mistakes', why: 'Typische Fehler' }, { q: 'rennrad trainingsplan grundlagen', why: 'Ausdauer aufbauen' }, { q: 'cycling cadence drills', why: 'Technik' }],
         hashtags: ['rennrad', 'roadcycling', 'cyclinglife', 'radsport'],
         creators: [{ u: 'gcn', why: 'Global Cycling Network – Technik und Training' }],

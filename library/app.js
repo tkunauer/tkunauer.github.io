@@ -905,7 +905,7 @@
   const igTag = (t) => 'https://www.instagram.com/explore/tags/' + encodeURIComponent(t) + '/';
   const linkChip = (href, text, title) => h('a', { class: 'chip', href, target: '_blank', rel: 'noopener', title: title || null, text });
   function newInterestForm() {
-    const ta = h('textarea', { class: 'input', rows: '3', placeholder: 'What do you want to get into? e.g. “I’m starting road cycling and want to get fitter and faster.”' });
+    const ta = h('textarea', { class: 'input', rows: '3', placeholder: 'What do you want to get into? e.g. “I’m starting road cycling and want to get fitter.” Mention a place if it’s about one: “…while we’re in Mallorca in May.”' });
     const btn = h('button', { class: 'btn', type: 'submit', text: 'Add interest' });
     const form = h('form', { class: 'panel interest-new' }, h('h3', { text: 'Something new?' }), ta,
       h('p', { class: 'hint', style: 'margin:8px 0 0', text: inApp() ? 'The assistant turns it into Instagram searches, hashtags, creators to check, web guides and first tips – and makes a folder for it.' : 'Without the Claude API key you get a plain search for it; with the key, a full plan with searches, hashtags and creators.' }),

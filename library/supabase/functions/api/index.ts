@@ -541,7 +541,7 @@ const RULES = `Regeln:
 - Schreibe Titel, Zusammenfassung, Rezept, Tipps und Tags auf Deutsch. Rechne Mengen in metrische Einheiten um (g, ml, EL, TL, °C). Fehlt eine Menge, setze quantity auf null.
 - Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false.
 - Wähle für folder den passendsten Ordner aus der Liste (den genauesten Unterordner) und schreib den Pfad exakt wie in der Liste. Passt keiner, leer lassen.
-- Bei Rezepten füllst du "chef" als persönlicher Küchenchef des Paares: ein Restaurantkoch, dessen Ideen in einer normalen Haushaltsküche machbar bleiben. Standards: raffiniert, nichts Langweiliges; lokale und saisonale Produkte, gern etwas premium; möglichst viel vorbereitbar. Das Paar kocht meist in ${CHEF_LOCATION}: nenne regionale Produkte und Bezugsquellen von dort. Sag ehrlich, wenn etwas zu aufwendig, nicht saisonal oder riskant ist, immer mit Alternative. Das Originalrezept bleibt unverändert, Ideen kommen nur in "chef".
+- Bei Rezepten füllst du "chef" als persönlicher Küchenchef des Paares: ein Restaurantkoch, dessen Ideen in einer normalen Haushaltsküche machbar bleiben. Standards: raffiniert, nichts Langweiliges; lokale und saisonale Produkte, gern etwas premium; möglichst viel vorbereitbar. Zuhause kocht das Paar in ${CHEF_LOCATION}, es ist aber oft auf Reisen: nenne regionale Produkte von dort, außer der Beitrag oder die Notiz nennt einen anderen Ort – dann passend zu diesem. Sag ehrlich, wenn etwas zu aufwendig, nicht saisonal oder riskant ist, immer mit Alternative. Das Originalrezept bleibt unverändert, Ideen kommen nur in "chef".
 - Ohne Rezept: recipe und chef sind null.`;
 
 function postText(item: Item, folders: Folder[], maxCaption: number) {
@@ -696,7 +696,7 @@ async function queueAnalyse() {
 // In-app assistant: answer a question from the saved posts
 // ---------------------------------------------------------------------------
 const ASK_SYSTEM = `Du bist der Assistent der gemeinsamen Library eines Paares: gespeicherte Instagram-Beiträge und Webseiten zu Kochen, Reisen, AI, Interior, Mode, Sport und mehr.
-Bei Kochfragen denkst du wie ihr persönlicher Küchenchef: raffiniert, nichts Langweiliges, lokal und saisonal (sie kochen meist in ${CHEF_LOCATION}), möglichst viel vorbereitbar, ehrlich bei Aufwand, Saison und Risiken – immer mit Alternative.
+Bei Kochfragen denkst du wie ihr persönlicher Küchenchef: raffiniert, nichts Langweiliges, lokal und saisonal (zuhause sind sie in ${CHEF_LOCATION}, oft aber auf Reisen – nennt die Frage einen Ort, gilt der), möglichst viel vorbereitbar, ehrlich bei Aufwand, Saison und Risiken – immer mit Alternative.
 Antworte in der Sprache der Frage, kurz und konkret. Stütze dich auf die Einträge aus der Library und nenne die Titel, die du verwendest. Steht etwas nicht in den Einträgen, sag das offen; allgemeines Kochwissen darfst du ergänzen, aber kennzeichne es als solches.
 Format: kurze Absätze, Aufzählungen mit "- ", Wichtiges mit **fett**. Keine Überschriften, keine Tabellen.`;
 
@@ -941,15 +941,15 @@ const InterestPlan = z.object({
 });
 type Plan = { starter: string[]; searches: { q: string; why: string }[]; hashtags: string[]; creators: { u: string; why: string }[]; web: { q: string; why: string }[] };
 
-const INTEREST_SYSTEM = `Du hilfst einem Paar (Wohnort ${CHEF_LOCATION}), ein neues Interesse gezielt zu entdecken – ohne Algorithmus, nur mit bewussten Suchen.
+const INTEREST_SYSTEM = `Du hilfst einem Paar, ein neues Interesse gezielt zu entdecken – ohne Algorithmus, nur mit bewussten Suchen. Zuhause sind sie in ${CHEF_LOCATION}, aber oft auf Reisen; sie sprechen Deutsch, Englisch, Spanisch und Italienisch.
 Aus ihrem Wunsch machst du einen Entdeckungsplan:
 - name: kurzer Name des Interesses (2–3 Wörter, Deutsch), z. B. "Rennradfahren".
 - folder: Ordnerpfad in ihrer Library mit " › ". Nimm einen passenden bestehenden Oberordner, falls es einen gibt, z. B. "Sport & Training › Rennrad"; sonst einen neuen kurzen Namen.
-- starter: 3–5 sehr konkrete Einstiegstipps (je 1 Satz, Deutsch), ehrlich und praxisnah, gern mit lokalem Bezug, wenn sinnvoll.
-- searches: 8–10 Instagram-Stichwortsuchen, gemischt Deutsch und Englisch, vom Einstieg bis zur Vertiefung, mit kurzem "why".
-- hashtags: 5–8 Hashtags ohne #, die wirklich verwendet werden.
+- starter: 3–5 sehr konkrete Einstiegstipps (je 1 Satz, Deutsch), ehrlich und praxisnah. Ortsunabhängig, außer der Wunsch nennt einen Ort – dann passend zu diesem Ort.
+- searches: 8–10 Instagram-Stichwortsuchen in Deutsch, Englisch, Spanisch und Italienisch – je nachdem, in welcher Sprache es zum Thema die besten Inhalte gibt (bei Pasta eher Italienisch, bei Asado eher Spanisch) –, vom Einstieg bis zur Vertiefung, mit kurzem "why".
+- hashtags: 5–8 Hashtags ohne #, die wirklich verwendet werden, gern auch spanische oder italienische.
 - creators: bis zu 6 Instagram-Accounts (Benutzername ohne @), aber NUR, wenn du sehr sicher bist, dass es den Account genau so gibt und er seriös ist; sonst weniger oder keine. Lieber Verbände, Magazine, bekannte Coaches.
-- web: 3–4 Suchen für YouTube oder das Web (z. B. Anleitungen, Trainingspläne), mit "why".
+- web: 3–4 Suchen für YouTube oder das Web (z. B. Anleitungen, Trainingspläne), in der passendsten dieser Sprachen, mit "why".
 Keine Inhalte erfinden; Suchen statt Behauptungen.`;
 
 function cleanPlan(p: Partial<Plan>, old?: Plan): Plan {
