@@ -51,6 +51,7 @@
   let items = cached.items || [];
   let asks = cached.asks || [];
   let taste = cached.taste || null; // {creators, topics, searches, imported_at}
+  let eventsData = cached.events || null; // {prefs, finds, weekend, today, ai}
   let aiMode = cached.ai || 'claude-api'; // 'claude-api' = assistant in the app; 'claude-app' = via the Claude connector
   let pollTimer = null;
   let pollUntil = 0;
@@ -71,6 +72,7 @@
     while (added) { added = false; folders.forEach((f) => { if (f.parent_id && out.has(f.parent_id) && !out.has(f.id)) { out.add(f.id); added = true; } }); }
     return out;
   }
+  function saveCache() { store.set(CACHE_KEY, { folders, items, asks, ai: aiMode, taste, events: eventsData }); }
   function countIn(id) { const ids = descendantIds(id); return items.filter((i) => i.folder_id && ids.has(i.folder_id)).length; }
 
   async function refresh() {
@@ -78,9 +80,10 @@
     try {
       const data = await api('GET', '/library');
       folders = data.folders; items = data.items; asks = data.asks || []; aiMode = data.ai || aiMode;
-      const t = await api('GET', '/taste').catch(() => null);
+      const [t, ev] = await Promise.all([api('GET', '/taste').catch(() => null), api('GET', '/events').catch(() => null)]);
       if (t) taste = t;
-      store.set(CACHE_KEY, { folders, items, asks, ai: aiMode, taste });
+      if (ev) eventsData = ev;
+      saveCache();
       // Don't rebuild an open post (it would jump back to the top); only refresh the list behind it.
       if (route().kind === 'item' && document.querySelector('.sheet')) renderMain({ kind: 'home' });
       else render();
@@ -181,6 +184,7 @@
    * Folders inside a topic are its categories (chips under the tabs, like boards → sections
    * on Pinterest); recipes can also be narrowed by course, like in recipe apps. */
   const ICON_GUESS = [
+    [/^(events?|veranstaltungen)$/i, '🎉'],
     [/cook|kitchen|cuisine|recipe|rezept|koch|küche|food|essen|backen|baking/i, '🍳'],
     [/travel|reise|places|trip|urlaub/i, '✈️'],
     [/\bai\b|\bki\b|tech|\bit\b|cod(e|ing)|develop|software|programm/i, '🤖'],
@@ -219,6 +223,7 @@
       tab('#/', '🏠', 'Overview', active === 'home'),
       inbox ? tab('#/inbox', '📥', 'To sort', active === 'inbox', inbox) : null,
       childrenOf(null).map((t) => tab('#/folder/' + t.id, topicIcon(t), t.name, active === t.id)),
+      childrenOf(null).some(isEventsTopic) ? null : tab('#/events', '🎉', 'Events', active === 'events'),
       h('button', { class: 'tab add', type: 'button', 'aria-label': 'New topic', onclick: () => createFolder(null) }, '+'));
     centerActive(row);
     return row;
@@ -230,19 +235,20 @@
     const isInbox = r.kind === 'inbox';
     const isTaste = r.kind === 'taste';
     const top = folder ? topOf(folder.id) : null;
-    const title = top ? top.name : isInbox ? 'To sort' : isTaste ? 'What we like' : 'Our Library';
+    const isEvents = r.kind === 'events' || isEventsTopic(top);
+    const title = top ? top.name : isInbox ? 'To sort' : isTaste ? 'What we like' : isEvents ? 'Events' : 'Our Library';
     const searchInput = h('input', { type: 'search', placeholder: top ? 'Search in ' + top.name + '…' : 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
     searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
 
     const header = h('header', { class: 'topbar' + (isTaste ? '' : ' with-tabs') },
       h('div', { class: 'topbar-row' },
         isTaste ? h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => go('#/') }, icon('back')) : null,
-        h('h1', null, top ? h('span', { class: 'h-ico', 'aria-hidden': 'true', text: topicIcon(top) }) : null, title),
+        h('h1', null, top || isEvents ? h('span', { class: 'h-ico', 'aria-hidden': 'true', text: top ? topicIcon(top) : '🎉' }) : null, title),
         folder ? h('button', { class: 'icon-btn', 'aria-label': 'Options for ' + folder.name, onclick: () => folderMenu(folder) }, icon('more')) : null,
         !isTaste && inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
         !isTaste ? h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear')) : null),
       h('div', { class: 'search' }, icon('search'), searchInput),
-      isTaste ? null : topicTabs(top ? top.id : isInbox ? 'inbox' : 'home'));
+      isTaste ? null : topicTabs(top ? top.id : isInbox ? 'inbox' : isEvents ? 'events' : 'home'));
 
     const list = h('main', { id: 'list' });
     app.append(header, list, h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder ? folder.id : null) }, icon('plus')));
@@ -252,6 +258,7 @@
       if (query.trim()) return renderSearch(list, query.trim(), top);
       if (isInbox) return renderItems(list, items.filter((i) => !i.folder_id), 'Nothing waiting to be sorted.');
       if (isTaste) return renderTaste(list);
+      if (isEvents) return renderEvents(list, folder, renderList);
       if (folder) return renderTopic(list, folder, renderList);
       renderHome(list);
     }
@@ -311,6 +318,7 @@
 
     list.append(instagramButton());
     if (inApp()) list.append(askBar());
+    list.append(comingUp());
     list.append(tasteStrip());
     list.append(h('div', { class: 'section-title' }, 'Recently saved'));
     if (!items.length) {
@@ -382,12 +390,305 @@
     list.append(row);
   }
 
+  /* ================================================================ *
+   * Events: what's on – saved events by date, a live search and the weekend preview
+   * ================================================================ */
+  const KIND = { club: ['🪩', 'Club'], party: ['🎉', 'Party'], concert: ['🎤', 'Concert'], live_music: ['🎷', 'Live music'], food: ['🍜', 'Food pop-up'],
+    market: ['🧺', 'Market'], festival: ['🎪', 'Festival'], culture: ['🖼️', 'Culture'], other: ['📍', 'Event'] };
+  const KIND_FILTERS = [['food', '🍜 Food', ['food']], ['clubs', '🪩 Clubs & parties', ['club', 'party']], ['music', '🎤 Concerts & live', ['concert', 'live_music', 'festival']],
+    ['market', '🧺 Markets', ['market']], ['culture', '🖼️ Culture', ['culture', 'other']]];
+  const SEARCH_KINDS = [['food', '🍜 Food pop-ups', 'Food-Pop-ups, Supper Clubs und besondere Essens-Events'], ['clubs', '🪩 Clubs', 'Clubnächte und Partys'],
+    ['concerts', '🎤 Concerts', 'Konzerte'], ['live', '🎷 Live music', 'Live-Musik in Bars und kleinen Locations'], ['markets', '🧺 Markets', 'Märkte und Flohmärkte'], ['culture', '🖼️ Culture', 'Ausstellungen, Lesungen, Kino und Kultur']];
+  let eventKind = '';
+  const finder = { when: 'weekend', kinds: new Set(), text: '', busy: false };
+  function isEventsTopic(f) { return !!f && !f.parent_id && /^(events?|veranstaltungen)$/i.test(f.name); }
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const dayStr = (d) => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  const todayStr = () => dayStr(new Date());
+  function plusDays(day, n) { const d = new Date(day + 'T12:00:00'); d.setDate(d.getDate() + n); return dayStr(d); }
+  const asDate = (v) => new Date(v.length === 10 ? v + 'T12:00:00' : v);
+  const shortDate = (v) => asDate(v).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  const timeOf = (v) => (v && v.length > 10 ? v.slice(11, 16) : '');
+  function weekend(today) { // Friday to Sunday of this weekend, or today until Sunday when it's already the weekend
+    const wd = asDate(today).getDay();
+    if (wd === 5 || wd === 6) return [today, plusDays(today, 7 - wd)];
+    if (wd === 0) return [today, today];
+    return [plusDays(today, 5 - wd), plusDays(today, 7 - wd)];
+  }
+  function whenRange(key) {
+    const t = todayStr();
+    if (key === 'today') return [t, t];
+    if (key === 'tomorrow') return [plusDays(t, 1), plusDays(t, 1)];
+    if (key === 'week') return [t, plusDays(t, 6)];
+    if (key === 'next') { const wd = asDate(t).getDay(); const mon = plusDays(t, ((8 - wd) % 7) || 7); return [mon, plusDays(mon, 6)]; }
+    return weekend(t);
+  }
+  const eventItems = () => items.filter((i) => i.event);
+  const sameEvent = (a, b) => a && b && a.name === b.name && (a.starts || '') === (b.starts || '');
+  const isSaved = (e) => items.some((i) => sameEvent(i.event, e));
+  function bucketOf(e, today) {
+    const day = e.starts ? e.starts.slice(0, 10) : null;
+    if (!day) return 'nodate';
+    const end = e.ends ? e.ends.slice(0, 10) : day;
+    if (end < today) return 'past';
+    if (day <= today) return 'today';
+    if (day === plusDays(today, 1)) return 'tomorrow';
+    const [wf, wt] = weekend(today);
+    if (day >= wf && day <= wt) return 'weekend';
+    if (day <= plusDays(today, 7)) return 'week';
+    return 'later';
+  }
+  const BUCKETS = [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['weekend', 'This weekend'], ['week', 'Next 7 days'], ['later', 'Later'], ['nodate', 'Date not known']];
+
+  function dateBlock(e) {
+    if (!e.starts) return h('div', { class: 'ev-date none', 'aria-hidden': 'true' }, h('span', { text: (KIND[e.kind] || KIND.other)[0] }));
+    const d = asDate(e.starts);
+    return h('div', { class: 'ev-date' }, h('small', { text: d.toLocaleDateString('en-GB', { weekday: 'short' }) }), h('strong', { text: d.getDate() }), h('small', { text: d.toLocaleDateString('en-GB', { month: 'short' }) }));
+  }
+  function eventMeta(e) {
+    return [e.starts ? [shortDate(e.starts), timeOf(e.starts)].filter(Boolean).join(' · ') : e.date_text, e.venue, e.city].filter(Boolean).join(' · ');
+  }
+  // A saved event (opens the post) …
+  function savedEventRow(i) {
+    const e = i.event;
+    return h('button', { class: 'ev', onclick: () => go('#/item/' + i.id) }, dateBlock(e),
+      h('div', { class: 'ev-main' },
+        h('div', { class: 'ev-name' }, (KIND[e.kind] || KIND.other)[0] + ' ' + (e.name || i.title || 'Event')),
+        h('div', { class: 'ev-meta', text: eventMeta(e) }),
+        e.recurring ? h('div', { class: 'ev-why', text: '↻ ' + e.recurring }) : null));
+  }
+  // … and one the assistant found (keep it, or open its source).
+  function foundEventRow(e) {
+    const keep = h('button', { class: 'btn small' + (isSaved(e) ? ' secondary' : ''), text: isSaved(e) ? '✓ Kept' : '＋ Keep', disabled: isSaved(e), onclick: async () => {
+      keep.disabled = true; keep.textContent = 'Saving…';
+      try {
+        const it = await api('POST', '/events/save', { event: e });
+        if (!items.some((x) => x.id === it.id)) items.unshift(it);
+        if (!folders.some((f) => f.id === it.folder_id)) await refresh(); else saveCache();
+        toast('Kept in your Events');
+        const y = window.scrollY; render(); window.scrollTo(0, y); // shows it under "Saved events" too
+      } catch (err) { toast(err.message); keep.disabled = false; keep.textContent = '＋ Keep'; }
+    } });
+    return h('div', { class: 'ev found' }, dateBlock(e),
+      h('div', { class: 'ev-main' },
+        h('div', { class: 'ev-name' }, (KIND[e.kind] || KIND.other)[0] + ' ' + e.name),
+        h('div', { class: 'ev-meta', text: [eventMeta(e), e.price].filter(Boolean).join(' · ') }),
+        e.summary ? h('div', { class: 'ev-why', text: e.summary }) : null,
+        h('div', { class: 'row ev-actions' }, keep, e.url ? h('a', { class: 'btn small secondary', href: e.url, target: '_blank', rel: 'noopener' }, 'Details') : null)));
+  }
+
+  function findCard(f, title, onRefresh) {
+    const box = h('div', { class: 'panel find' });
+    const head = h('h3', null, h('span', { text: title }), onRefresh && f.status !== 'working' ? h('button', { class: 'link-btn', text: 'Refresh', onclick: onRefresh }) : null);
+    box.append(head);
+    const stale = f.status === 'working' && Date.now() - Date.parse(f.created_at) > 5 * 60000;
+    if (f.status === 'working' && !stale) {
+      box.append(h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'The assistant is searching the web… this takes up to a minute.'));
+      pollEvents();
+    } else if (f.status === 'error' || stale) {
+      box.append(h('div', { class: 'notice err', text: stale ? 'The search didn’t finish. Try again.' : f.error || 'The search failed.' }));
+    } else if (!(f.events || []).length) {
+      box.append(h('p', { class: 'hint', text: 'Nothing found for this time. Try a broader search or another day.' }));
+    } else {
+      const evs = f.events.slice().sort((a, b) => (a.starts || '9').localeCompare(b.starts || '9'));
+      box.append(h('div', { class: 'ev-list' }, evs.map(foundEventRow)));
+    }
+    return box;
+  }
+
+  let eventsPoll = null;
+  function pollEvents() {
+    if (eventsPoll) return;
+    eventsPoll = setTimeout(async () => {
+      eventsPoll = null;
+      const ev = await api('GET', '/events').catch(() => null);
+      if (!ev) return;
+      eventsData = ev; saveCache();
+      if (route().kind === 'events' || isEventsTopic(topOf(route().id))) render();
+    }, 6000);
+  }
+
+  function outsideLinks(q, city) {
+    const text = (q + ' ' + city).trim();
+    return h('div', { class: 'row', style: 'margin-top:10px' }, h('span', { class: 'hint', style: 'margin:0', text: 'Also look on' }),
+      h('a', { class: 'btn small secondary', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent(text) }, 'Google'),
+      h('a', { class: 'btn small secondary', target: '_blank', rel: 'noopener', href: igHref('https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(text)) }, 'Instagram'));
+  }
+
+  function eventFinder(prefs, rerender) {
+    const ai = eventsData ? eventsData.ai : inApp();
+    const city = h('input', { class: 'input city', value: finder.city || prefs.city || 'Wien', 'aria-label': 'City', enterkeyhint: 'search' });
+    const text = h('input', { class: 'input', placeholder: 'Anything specific? e.g. techno, natural wine, jazz', value: finder.text, enterkeyhint: 'search' });
+    text.addEventListener('input', () => { finder.text = text.value; });
+    city.addEventListener('input', () => { finder.city = city.value; });
+    const whenRow = h('div', { class: 'facets', role: 'group', 'aria-label': 'When' },
+      [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['weekend', 'This weekend'], ['week', 'Next 7 days'], ['next', 'Next week']].map(([k, label]) =>
+        subChip(label, finder.when === k, () => { finder.when = k; rerender(); })));
+    const kindRow = h('div', { class: 'facets', role: 'group', 'aria-label': 'What' },
+      SEARCH_KINDS.map(([k, label]) => subChip(label, finder.kinds.has(k), () => { finder.kinds.has(k) ? finder.kinds.delete(k) : finder.kinds.add(k); rerender(); })));
+    const describe = () => {
+      const what = SEARCH_KINDS.filter(([k]) => finder.kinds.has(k)).map(([, , q]) => q).join(', ');
+      return [what, finder.text.trim()].filter(Boolean).join(' – ') || 'die interessantesten Veranstaltungen';
+    };
+    const plainWords = () => [SEARCH_KINDS.filter(([k]) => finder.kinds.has(k)).map(([, l]) => l.replace(/^\S+\s/, '')).join(' '), finder.text.trim(), { today: 'today', tomorrow: 'tomorrow', weekend: 'this weekend', week: 'this week', next: 'next week' }[finder.when]].filter(Boolean).join(' ') || 'events';
+    const go1 = h('button', { class: 'btn', type: 'submit', disabled: finder.busy }, finder.busy ? 'Searching…' : 'Find events');
+    const form = h('form', { class: 'panel finder', onsubmit: async (ev) => {
+      ev.preventDefault();
+      if (!ai) return;
+      const [from, to] = whenRange(finder.when);
+      finder.busy = true; rerender();
+      try {
+        const f = await api('POST', '/events/find', { q: describe(), city: city.value.trim() || 'Wien', from, to });
+        eventsData = eventsData || { finds: [], prefs };
+        eventsData.finds = [f, ...(eventsData.finds || []).filter((x) => x.id !== f.id)];
+        saveCache();
+      } catch (err) { toast(err.message); }
+      finder.busy = false; rerender();
+    } },
+      h('h3', null, h('span', { text: 'What’s on?' })),
+      whenRow, kindRow,
+      h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px' }, text),
+      h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px' }, h('span', { class: 'hint', style: 'margin:0', text: 'in' }), city, go1),
+      finder.busy ? h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'Searching the web for ' + city.value + '… up to a minute.') : null,
+      ai ? null : h('p', { class: 'hint', text: 'The live search runs with the Claude API key on the server. Until then, these open a search for you:' }),
+      outsideLinks(plainWords(), city.value));
+    return form;
+  }
+
+  function eventPrefsPanel(prefs) {
+    const city = h('input', { class: 'input', value: prefs.city || 'Wien' });
+    const likes = h('textarea', { class: 'input', rows: 3, placeholder: 'e.g. food pop-ups and supper clubs, house and disco, jazz bars, natural wine, small markets – no big mainstream parties' });
+    likes.value = prefs.likes || '';
+    const sources = h('textarea', { class: 'input', rows: 2, placeholder: '@club_name @food.popup.vienna …' });
+    sources.value = (prefs.sources || []).map((u) => '@' + u).join(' ');
+    const tags = h('input', { class: 'input', placeholder: '#foodpopupwien #wienevents …', value: (prefs.hashtags || []).map((t) => '#' + t).join(' ') });
+    const save = h('button', { class: 'btn', type: 'submit', text: 'Save' });
+    const form = h('form', { onsubmit: async (e) => {
+      e.preventDefault(); save.disabled = true;
+      try {
+        const p = await api('PATCH', '/events/prefs', {
+          city: city.value.trim(), likes: likes.value.trim(),
+          sources: sources.value.split(/[\s,]+/).filter(Boolean), hashtags: tags.value.split(/[\s,]+/).filter(Boolean),
+        });
+        eventsData = Object.assign(eventsData || { finds: [] }, { prefs: p }); saveCache(); toast('Saved – used for searches and the weekend preview');
+        render();
+      } catch (err) { toast(err.message); save.disabled = false; }
+    } },
+      h('label', { class: 'field', text: 'Home city (for searches – on trips, just type another one)' }), city,
+      h('label', { class: 'field', text: 'What we like at events' }), likes,
+      h('label', { class: 'field', text: 'Event sources on Instagram – clubs, venues, pop-ups you trust' }), sources,
+      h('label', { class: 'field', text: 'Hashtags to check' }), tags,
+      h('div', { class: 'hint', text: 'Sources and hashtags also show up in Instagram Focus under “Events”.' }),
+      h('div', { style: 'margin-top:14px' }, save));
+    return h('details', { class: 'panel' }, h('summary', { text: 'Our event taste & sources' }), form);
+  }
+
+  function renderEvents(list, folder, rerender) {
+    const prefs = (eventsData && eventsData.prefs) || { city: 'Wien', likes: '', sources: [], hashtags: [] };
+    const today = todayStr();
+    list.append(eventFinder(prefs, rerender));
+
+    const finds = (eventsData && eventsData.finds) || [];
+    const lastSearch = finds.find((f) => f.kind === 'search' && f.date_to >= today);
+    if (lastSearch) list.append(findCard(lastSearch, 'Found: ' + shortDate(lastSearch.date_from) + (lastSearch.date_to !== lastSearch.date_from ? ' – ' + shortDate(lastSearch.date_to) : '') + (lastSearch.city ? ' · ' + lastSearch.city : '')));
+    const weekly = finds.find((f) => f.kind === 'weekly' && f.date_to >= today);
+    if (weekly) list.append(findCard(weekly, 'Weekend preview · ' + shortDate(weekly.date_from) + (weekly.date_to !== weekly.date_from ? ' – ' + shortDate(weekly.date_to) : ''), async () => {
+      try { const f = await api('POST', '/events/weekly'); eventsData.finds = [f, ...finds.filter((x) => x.id !== f.id)]; saveCache(); rerender(); } catch (e) { toast(e.message); }
+    }));
+    else if (eventsData && eventsData.ai) list.append(h('p', { class: 'hint', text: 'Every Thursday the assistant puts together a weekend preview for you here.' }));
+
+    // Saved events, by date
+    let saved = eventItems();
+    if (folder && !isEventsTopic(folder)) { const ids = descendantIds(folder.id); saved = saved.filter((i) => ids.has(i.folder_id)); }
+    else { const evTop = childrenOf(null).find(isEventsTopic); if (evTop) { const ids = descendantIds(evTop.id); saved = saved.concat(items.filter((i) => !i.event && i.folder_id && ids.has(i.folder_id))); } }
+    const kinds = new Set(saved.map((i) => i.event && i.event.kind));
+    const filters = KIND_FILTERS.filter(([, , ks]) => ks.some((k) => kinds.has(k)));
+    list.append(h('div', { class: 'section-title' }, 'Saved events'));
+    if (filters.length >= 2) {
+      const row = h('div', { class: 'facets', role: 'group', 'aria-label': 'Kind' },
+        subChip('All', !eventKind, () => { eventKind = ''; rerender(); }),
+        filters.map(([k, label]) => subChip(label, eventKind === k, () => { eventKind = eventKind === k ? '' : k; rerender(); })));
+      list.append(row);
+    }
+    const want = eventKind && (KIND_FILTERS.find(([k]) => k === eventKind) || [])[2];
+    if (want) saved = saved.filter((i) => i.event && want.includes(i.event.kind));
+    if (!saved.length) {
+      list.append(h('div', { class: 'empty' }, h('strong', { text: 'No events saved yet' }),
+        'Keep events from a search above, or save an Instagram post of a party, concert or food pop-up – the AI reads date, time and place.'));
+    }
+    const groups = {};
+    saved.forEach((i) => { const b = i.event ? bucketOf(i.event, today) : 'nodate'; (groups[b] = groups[b] || []).push(i); });
+    const byStart = (a, b) => ((a.event && a.event.starts) || '9').localeCompare((b.event && b.event.starts) || '9');
+    BUCKETS.forEach(([b, label]) => {
+      if (!groups[b]) return;
+      list.append(h('div', { class: 'mini-title', text: label }));
+      list.append(h('div', { class: 'ev-list' }, groups[b].sort(byStart).map((i) => i.event ? savedEventRow(i) : itemCard(i))));
+    });
+    if (groups.past) list.append(h('details', { class: 'past' }, h('summary', { text: 'Past events (' + groups.past.length + ')' }),
+      h('div', { class: 'ev-list' }, groups.past.sort(byStart).reverse().map(savedEventRow))));
+
+    list.append(eventPrefsPanel(prefs));
+  }
+
+  // On the overview: what's coming up in the next days, and the weekend preview.
+  function comingUp() {
+    const today = todayStr();
+    const soon = eventItems().filter((i) => i.event.starts && ['today', 'tomorrow', 'weekend', 'week'].includes(bucketOf(i.event, today)))
+      .sort((a, b) => a.event.starts.localeCompare(b.event.starts)).slice(0, 8);
+    const weekly = eventsData && (eventsData.finds || []).find((f) => f.kind === 'weekly' && f.status === 'ready' && f.date_to >= today && (f.events || []).length);
+    if (!soon.length && !weekly) return null;
+    const evTop = childrenOf(null).find(isEventsTopic);
+    const href = evTop ? '#/folder/' + evTop.id : '#/events';
+    return h('div', null,
+      h('div', { class: 'section-title' }, h('span', { text: 'Coming up' }), h('button', { class: 'link-btn', text: 'All events ›', onclick: () => go(href) })),
+      weekly ? h('button', { class: 'weekly-teaser', onclick: () => go(href) }, '🎉 Weekend preview: ' + weekly.events.length + ' tips for ' + shortDate(weekly.date_from) + (weekly.date_to !== weekly.date_from ? ' – ' + shortDate(weekly.date_to) : '') + ' ›') : null,
+      soon.length ? h('div', { class: 'ev-list' }, soon.map(savedEventRow)) : null);
+  }
+
+  function eventPanel(i) {
+    const e = i.event;
+    const where = [e.venue, e.address, e.address && e.city && e.address.includes(e.city) ? null : e.city].filter(Boolean).join(', ');
+    const mapHref = where ? (isIOS ? 'https://maps.apple.com/?q=' : 'https://www.google.com/maps/search/?api=1&query=') + encodeURIComponent(where) : null;
+    const whenText = e.starts
+      ? asDate(e.starts).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + (timeOf(e.starts) ? ', ' + timeOf(e.starts) : '') + (e.ends ? ' – ' + (e.ends.slice(0, 10) !== e.starts.slice(0, 10) ? shortDate(e.ends) + ' ' : '') + timeOf(e.ends) : '')
+      : e.date_text || 'Date not known';
+    return h('div', { class: 'panel event' },
+      h('h3', null, h('span', { text: (KIND[e.kind] || KIND.other)[0] + ' ' + (KIND[e.kind] || KIND.other)[1] }), e.starts && bucketOf(e, todayStr()) === 'past' ? h('span', { class: 'chef-course', text: 'Over' }) : null),
+      h('div', { class: 'facts' }, h('span', { text: '🗓 ' + whenText }), e.price ? h('span', { text: '🎟 ' + e.price }) : null),
+      where ? h('div', null, '📍 ', mapHref ? h('a', { href: mapHref, target: '_blank', rel: 'noopener', text: where }) : where) : null,
+      e.recurring ? h('div', { class: 'hint', text: '↻ ' + e.recurring }) : null,
+      h('div', { class: 'row', style: 'margin-top:12px' },
+        e.starts ? h('button', { class: 'btn small', onclick: () => addToCalendar(i) }, 'Add to calendar') : null,
+        e.url && e.url !== i.url ? h('a', { class: 'btn small secondary', href: e.url, target: '_blank', rel: 'noopener' }, 'Tickets & info') : null));
+  }
+
+  // A calendar file (.ics) – on the iPhone this opens “Add to Calendar”.
+  function addToCalendar(i) {
+    const e = i.event;
+    const esc = (t) => String(t || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[,;]/g, (c) => '\\' + c);
+    const stamp = (v) => v.replace(/[-:]/g, '') + (v.length === 10 ? '' : '00');
+    const allDay = e.starts.length === 10;
+    let end = e.ends || null;
+    if (!end && allDay) end = plusDays(e.starts, 1);
+    if (!end) { const t = new Date(asDate(e.starts).getTime() + 3 * 3600000); end = dayStr(t) + 'T' + pad2(t.getHours()) + ':' + pad2(t.getMinutes()); } // unknown end: 3 hours
+    if (allDay && end.length > 10) end = end.slice(0, 10);
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Our Library//Events//EN', 'BEGIN:VEVENT',
+      'UID:' + i.id + '@our-library', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z'),
+      (allDay ? 'DTSTART;VALUE=DATE:' : 'DTSTART:') + stamp(e.starts), (allDay ? 'DTEND;VALUE=DATE:' : 'DTEND:') + stamp(end),
+      'SUMMARY:' + esc(e.name || i.title), 'LOCATION:' + esc([e.venue, e.address, e.city].filter(Boolean).join(', ')),
+      'DESCRIPTION:' + esc([e.summary, e.price, e.url || i.url].filter(Boolean).join('\n')), 'URL:' + (e.url || i.url),
+      'END:VEVENT', 'END:VCALENDAR'];
+    const a = h('a', { href: 'data:text/calendar;charset=utf-8,' + encodeURIComponent(lines.join('\r\n')), download: (e.name || 'event').replace(/[^\w\- ]+/g, '').slice(0, 40) + '.ics' });
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
   function matches(i, q) {
     const hay = [i.title, i.summary, i.caption, i.note, i.author, pathLabel(i.folder_id),
       (i.tags || []).join(' '),
       i.recipe ? (i.recipe.ingredients || []).map((x) => x.item).join(' ') : '',
       (i.places || []).map((p) => [p.name, p.city, p.area, p.kind, p.note].join(' ')).join(' '),
       (i.tips || []).join(' '),
+      i.event ? [i.event.name, i.event.venue, i.event.address, i.event.city, i.event.date_text, (KIND[i.event.kind] || KIND.other)[1]].join(' ') : '',
       i.chef ? [i.chef.course, i.chef.difficulty, i.chef.refinement, i.chef.season_note, (i.chef.upgrades || []).join(' '),
         (i.chef.local_seasonal || []).map((x) => x.ingredient + ' ' + x.suggestion).join(' ')].join(' ') : ''].join(' ').toLowerCase();
     return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
@@ -436,6 +737,7 @@
     if (isNew(i)) return h('span', { class: 'badge new', text: 'New' });
     if (i.status === 'needs_caption') return h('span', { class: 'badge warn', text: 'Needs caption' });
     if (i.status === 'error') return h('span', { class: 'badge err', text: 'Problem' });
+    if (i.event && (i.event.starts || i.event.date_text)) return h('span', { class: 'badge', text: (KIND[i.event.kind] || KIND.other)[0] + ' ' + (i.event.starts ? shortDate(i.event.starts) : i.event.date_text) });
     if (i.content_type === 'recipe' && i.recipe) return h('span', { class: 'badge', text: 'Recipe' });
     if (i.places && i.places.length) return h('span', { class: 'badge', text: i.places.length + (i.places.length === 1 ? ' place' : ' places') });
     return null;
@@ -529,7 +831,7 @@
       const body = { name: name.trim(), parent_id: parentId };
       if (!parentId) body.position = childrenOf(null).reduce((m, t) => Math.max(m, t.position || 0), 0) + 1;
       const f = await api('POST', '/folders', body);
-      folders.push(f); store.set(CACHE_KEY, { folders, items, asks, ai: aiMode, taste });
+      folders.push(f); saveCache();
       if (!parentId) go('#/folder/' + f.id); else render();
       toast(parentId ? 'Category added' : 'Topic added – change its icon under •••');
     } catch (e) { toast(e.message); }
@@ -645,6 +947,7 @@
     if (i.error) body.append(h('div', { class: 'notice' + (i.status === 'error' ? ' err' : ''), text: i.error }));
     if (i.status === 'needs_caption' || i.status === 'error') body.append(captionPaster(i, true));
 
+    if (i.event) body.append(eventPanel(i));
     if (i.recipe) body.append(recipePanel(i));
     if (i.recipe && i.chef) body.append(chefPanel(i.chef));
     if (i.places && i.places.length) body.append(placesPanel(i.places));

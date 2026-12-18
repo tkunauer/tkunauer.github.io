@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.11.0
+// @version      2.12.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.11.0'; // keep in sync with @version above
+  const VERSION = '2.12.0'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -384,6 +384,9 @@
     const favs = ((tasteCache && tasteCache.creators) || []).filter((c) => !c.hidden).slice(0, 16);
     const interests = ((tasteCache && tasteCache.interests) || []).filter((i) => i.status !== 'paused').slice(0, 5);
     const oldSearches = ((tasteCache && tasteCache.searches) || []).filter((q) => !load().recent.includes(q)).slice(0, 8);
+    // Events: the sources and hashtags you keep in the Library (Events → Our event taste & sources).
+    const ev = (tasteCache && tasteCache.events) || {};
+    const city = (ev.city || 'Wien').toLowerCase();
     const s = load();
     const r = root();
     r.dataset.screen = 'home';
@@ -415,6 +418,14 @@
 
       el('h2', { text: 'Quick searches' }),
       el('div', { class: 'igf-chips' }, s.quick.map(chip)),
+
+      el('h2', { text: 'Events' }),
+      el('div', { class: 'igf-chips' }, [
+        ...['food pop up ' + city, city + ' events', 'konzert ' + city, 'club ' + city].map(chip),
+        ...(ev.hashtags || []).slice(0, 8).map((t) => el('a', { class: 'igf-chip', href: '/explore/tags/' + encodeURIComponent(t) + '/', text: '#' + t })),
+        ...(ev.sources || []).slice(0, 20).map((u) => el('a', { class: 'igf-chip igf-pinned', href: '/' + u + '/', text: '@' + u })),
+      ]),
+      (ev.sources || []).length ? null : el('p', { class: 'igf-muted', text: 'Add your favourite clubs, venues and food pop-ups as event sources in the Library (Events tab) – they show up here.' }),
 
       interests.length ? el('h2', { text: 'Our interests' }) : null,
       ...interests.map((it) => {

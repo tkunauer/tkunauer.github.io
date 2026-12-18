@@ -108,6 +108,7 @@ main { max-width: 960px; margin: 0 auto; padding: 16px 16px 120px; }
 .btn.danger { background: transparent; color: var(--danger); border: 1px solid var(--line); }
 .btn.block { width: 100%; }
 .btn:disabled { opacity: .55; }
+.btn svg { width: 18px; height: 18px; flex: none; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
 label.field { display: block; font-size: 14px; color: var(--muted); margin: 16px 0 6px; font-weight: 500; }
@@ -294,3 +295,31 @@ label.check { display: flex; align-items: center; gap: 8px; margin-top: 10px; fo
 .topic-meta .count { font-size: 13px; color: var(--muted); }
 
 .scope { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); margin-bottom: 4px; }
+
+/* ---------- Events ---------- */
+.finder h3, .find h3 { margin-bottom: 8px; }
+.finder .facets { margin-bottom: 6px; }
+.finder .input { padding: 10px 12px; }
+.finder .input.city { flex: 1; min-width: 0; }
+.finder .btn { flex: none; }
+.ev-list { display: flex; flex-direction: column; gap: 8px; }
+.ev { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 10px 12px; color: inherit; font: inherit; cursor: pointer; }
+.ev.found { cursor: default; background: transparent; border-width: 0 0 1px; border-radius: 0; padding: 10px 0; }
+.ev-list .ev.found:last-child { border-bottom: 0; }
+.ev-date { flex: none; width: 48px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); display: flex; flex-direction: column; align-items: center; padding: 5px 0; line-height: 1.1; }
+.ev-date strong { font-size: 20px; }
+.ev-date small { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+.ev-date.none { background: var(--surface-2); justify-content: center; min-height: 52px; font-size: 22px; }
+.ev-main { flex: 1; min-width: 0; }
+.ev-name { font-weight: 700; line-height: 1.3; }
+.ev-meta { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.ev-why { font-size: 14px; margin-top: 4px; }
+.ev-actions { margin-top: 8px; }
+.weekly-teaser { width: 100%; text-align: left; border: 0; border-radius: var(--radius); padding: 12px 14px; margin-bottom: 8px; cursor: pointer; font: inherit; font-weight: 700;
+  background: color-mix(in srgb, #c96442 12%, var(--surface)); color: inherit; }
+details.past { margin-top: 18px; }
+details.past summary { color: var(--muted); margin-bottom: 8px; }
+details.past .ev { opacity: .7; }
+.panel.event { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.panel.event > div { margin-top: 6px; }

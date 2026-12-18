@@ -41,6 +41,8 @@ create table if not exists public.items (
 alter table public.items add column if not exists chef jsonb;
 -- Structured recipe data from web pages.
 alter table public.items add column if not exists extra jsonb;
+-- Events: {name, kind, starts, ends, date_text, venue, address, city, price, url, recurring, summary}.
+alter table public.items add column if not exists event jsonb;
 alter table public.items alter column status set default 'pending';
 create index if not exists items_status_idx on public.items(status);
 create index if not exists items_ig_code_idx on public.items(ig_code);
@@ -80,12 +82,28 @@ create table if not exists public.interests (
   created_at timestamptz not null default now()
 );
 
+-- Events found by the assistant: your own searches ("food pop-up this Saturday") and the weekend preview.
+create table if not exists public.event_finds (
+  id         uuid primary key default gen_random_uuid(),
+  kind       text not null default 'search',        -- search | weekly
+  query      text,
+  city       text,
+  date_from  date,
+  date_to    date,
+  events     jsonb not null default '[]',
+  status     text not null default 'working',       -- working | ready | error
+  error      text,
+  created_at timestamptz not null default now()
+);
+create index if not exists event_finds_created_idx on public.event_finds(created_at desc);
+
 -- Lock the tables: only the server function (service role) may read or write.
 alter table public.folders enable row level security;
 alter table public.items   enable row level security;
 alter table public.asks    enable row level security;
 alter table public.taste   enable row level security;
 alter table public.interests enable row level security;
+alter table public.event_finds enable row level security;
 
 -- Public bucket for cover images (file names are random and unguessable).
 insert into storage.buckets (id, name, public)
@@ -104,10 +122,10 @@ begin
     ('Seafood & Fish', c), ('Meat & Poultry', c), ('Salads & Veg', c), ('Snacks & Sides', c), ('Baking & Sweets', c);
   insert into public.folders (name, icon, position) values ('Travel & Places', '✈️', 2) returning id into t;
   insert into public.folders (name, parent_id) values ('Argentina', t), ('Vienna', t);
-  insert into public.folders (name, icon, position) values ('Sport & Outdoors', '🚴', 5) returning id into s;
+  insert into public.folders (name, icon, position) values ('Sport & Outdoors', '🚴', 6) returning id into s;
   insert into public.folders (name, parent_id) values ('Cycling', s), ('Hiking', s), ('Training', s);
-  insert into public.folders (name, icon, position) values ('Culture', '🎨', 7) returning id into k;
+  insert into public.folders (name, icon, position) values ('Culture', '🎨', 8) returning id into k;
   insert into public.folders (name, parent_id) values ('Music', k), ('Art & Film', k);
   insert into public.folders (name, icon, position) values
-    ('AI & Tech', '🤖', 3), ('Home & Interior', '🏡', 4), ('Work & Business', '💼', 6), ('Style & Grooming', '👔', 8);
+    ('Events', '🎉', 3), ('AI & Tech', '🤖', 4), ('Home & Interior', '🏡', 5), ('Work & Business', '💼', 7), ('Style & Grooming', '👔', 9);
 end $$;

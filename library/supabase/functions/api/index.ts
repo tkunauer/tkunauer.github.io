@@ -22,6 +22,11 @@
 //   POST   /folders                 { name, parent_id?, icon?, position? }
 //   PATCH  /folders/:id             { name?, parent_id?, icon?, position? }   (icon: emoji on the topic tab; position: tab order)
 //   DELETE /folders/:id             (items and sub-folders move to the parent)
+//   GET    /events                  -> { prefs, finds, weekend, today, ai }  (starts the weekend preview on Thu–Sun)
+//   POST   /events/find             { q, city?, from?, to? } -> find  (live web search, needs the API key)
+//   POST   /events/weekly           -> find  (refresh the weekend preview)
+//   POST   /events/save             { event } -> item  (keep a found event in the library)
+//   PATCH  /events/prefs            { city?, likes?, sources?, hashtags? }
 //
 // Secrets (Project Settings -> Edge Functions -> Secrets):
 //   SPACE_CODE         the shared password you and your partner use (required)
@@ -95,6 +100,11 @@ Deno.serve(async (req) => {
     if (req.method === "GET" && path === "/taste") return json(await getTaste());
     if (req.method === "POST" && path === "/taste/import") return json(await importTaste(body));
     if (req.method === "POST" && path === "/taste/creator") return json(await setCreatorPref(body));
+    if (req.method === "GET" && path === "/events") return json(await getEvents());
+    if (req.method === "POST" && path === "/events/find") return json(await findEvents(body));
+    if (req.method === "POST" && path === "/events/weekly") return json(await startWeekly(true));
+    if (req.method === "POST" && path === "/events/save") return json(await saveEvent(body), 201);
+    if (req.method === "PATCH" && path === "/events/prefs") return json(await setEventPrefs(body));
     if (parts[0] === "interests") {
       if (req.method === "POST" && parts.length === 1) return json(await createInterest(body), 201);
       if (req.method === "POST" && parts[2] === "more") return json(await moreIdeas(parts[1]));
@@ -288,10 +298,11 @@ function pageExtra(b: NewItem) {
 }
 
 async function updateItem(id: string, b: Record<string, unknown>) {
-  const allowed = ["folder_id", "title", "note", "caption", "recipe", "places", "tips", "summary", "chef", "tags"];
+  const allowed = ["folder_id", "title", "note", "caption", "recipe", "places", "tips", "summary", "chef", "tags", "event"];
   const patch: Record<string, unknown> = {};
   for (const k of allowed) if (k in b) patch[k] = b[k];
   if ("folder_id" in patch) { patch.folder_id = patch.folder_id || null; patch.auto_filed = false; }
+  if ("event" in patch) patch.event = normEvent(patch.event);
   const { data, error } = await db.from("items").update(patch).eq("id", id).select().single();
   if (error) throw error;
   return data;
@@ -546,7 +557,8 @@ const RULES = `Regeln:
 - Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false.
 - Wähle für folder den passendsten Ordner aus der Liste (den genauesten Unterordner) und schreib den Pfad exakt wie in der Liste. Passt keiner, leer lassen.
 - Bei Rezepten füllst du "chef" als persönlicher Küchenchef des Paares: ein Restaurantkoch, dessen Ideen in einer normalen Haushaltsküche machbar bleiben. Standards: raffiniert, nichts Langweiliges; lokale und saisonale Produkte, gern etwas premium; möglichst viel vorbereitbar. Zuhause kocht das Paar in ${CHEF_LOCATION}, es ist aber oft auf Reisen: nenne regionale Produkte von dort, außer der Beitrag oder die Notiz nennt einen anderen Ort – dann passend zu diesem. Sag ehrlich, wenn etwas zu aufwendig, nicht saisonal oder riskant ist, immer mit Alternative. Das Originalrezept bleibt unverändert, Ideen kommen nur in "chef".
-- Ohne Rezept: recipe und chef sind null.`;
+- Ohne Rezept: recipe und chef sind null.
+- Kündigt der Beitrag eine Veranstaltung an (Party, Club, Konzert, Live-Musik, Food-Pop-up, Markt, Festival, Ausstellung …), ist content_type "event" und du füllst "event": name; kind (club|party|concert|live_music|food|market|festival|culture|other); starts und ends als Ortszeit im Format JJJJ-MM-TTTHH:MM, ohne Uhrzeit nur JJJJ-MM-TT – das Jahr leitest du vom heutigen Datum ab (nächstes Vorkommen); date_text so wie im Beitrag; venue, address, city; price; url (Tickets oder Infos, nur wenn genannt); recurring (z. B. „jeden Samstag“); summary (ein Satz). Nennt der Beitrag mehrere Termine, nimm den nächsten und liste die anderen unter tips. Ordner: Events, falls vorhanden. Sonst ist event null.`;
 
 function postText(item: Item, folders: Folder[], maxCaption: number) {
   const jsonld = item.extra?.jsonld_recipe ? `Strukturierte Rezeptdaten der Seite:\n${JSON.stringify(item.extra.jsonld_recipe).slice(0, maxCaption)}` : "";
@@ -599,14 +611,33 @@ function normalize(x: Item) {
   return {
     title: str(x.title, 140),
     summary: str(x.summary, 600),
-    content_type: oneOf(x.content_type, ["recipe", "places", "tips", "other"] as const, recipe ? "recipe" : "other"),
+    content_type: oneOf(x.content_type, ["recipe", "places", "tips", "event", "other"] as const, recipe ? "recipe" : x.event ? "event" : "other"),
     folder: str(x.folder ?? x.folder_path, 200),
     tags: strs(x.tags, 8).map((t) => t.toLowerCase()),
     recipe,
     places: arr(x.places).map((p: Item) => ({ name: str(p?.name, 120) ?? "", city: str(p?.city, 80), area: str(p?.area, 120), kind: str(p?.kind, 60), note: str(p?.note, 400) })).filter((p) => p.name).slice(0, 30),
     tips: strs(x.tips, 15),
     chef,
+    event: normEvent(x.event),
   };
+}
+
+const EVENT_KINDS = ["club", "party", "concert", "live_music", "food", "market", "festival", "culture", "other"] as const;
+const LOCAL_DT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/;
+type EventData = ReturnType<typeof normEvent>;
+
+function normEvent(e: unknown) {
+  if (!e || typeof e !== "object") return null;
+  const x = e as Item;
+  const when = (v: unknown) => { const t = str(v, 16); return t && LOCAL_DT.test(t) ? t : null; };
+  const link = (v: unknown) => { const t = str(v, 2000); return t && /^https?:\/\/\S+$/.test(t) ? t : null; };
+  const ev = {
+    name: str(x.name, 160), kind: oneOf(x.kind, EVENT_KINDS, "other"),
+    starts: when(x.starts), ends: when(x.ends), date_text: str(x.date_text, 120),
+    venue: str(x.venue, 160), address: str(x.address, 200), city: str(x.city, 80),
+    price: str(x.price, 80), url: link(x.url ?? x.ticket_url), recurring: str(x.recurring, 120), summary: str(x.summary, 400),
+  };
+  return ev.name || ev.starts || ev.date_text ? ev : null;
 }
 
 async function applyAnalysis(id: string, raw: Item, opts: { forceFolder?: boolean } = {}) {
@@ -614,7 +645,8 @@ async function applyAnalysis(id: string, raw: Item, opts: { forceFolder?: boolea
   if (error) throw error;
   const x = normalize(raw);
   const folders = await allFolders();
-  const folder = x.folder ? findFolder(folders, x.folder) : null;
+  let folder = x.folder ? findFolder(folders, x.folder) : null;
+  if (!folder && x.content_type === "event") { const id = await eventsFolder(); folder = (await allFolders()).find((f) => f.id === id) ?? null; }
   const tags = x.chef ? Array.from(new Set([...x.tags, (x.chef.course ?? "hauptgang").toLowerCase()])) : x.tags;
   const patch: Item = {
     title: x.title ?? item.title,
@@ -625,20 +657,21 @@ async function applyAnalysis(id: string, raw: Item, opts: { forceFolder?: boolea
     tips: x.tips,
     tags,
     chef: x.chef,
+    event: x.event,
     status: "ready",
     error: x.recipe && !x.recipe.complete ? "The recipe seems incomplete in the caption (maybe spoken in the video). You can add the missing parts by editing." : null,
   };
   if (folder && (opts.forceFolder || (item.auto_filed && !item.folder_id))) { patch.folder_id = folder.id; patch.auto_filed = !opts.forceFolder; }
   const { data, error: e2 } = await db.from("items").update(patch).eq("id", id).select().single();
   if (e2) throw e2;
-  return { item: data, folder: folder ? folderPath(folders, folder.id) : null };
+  return { item: data, folder: folder ? folderPath(await allFolders(), folder.id) : null };
 }
 
 // --- Server-side analysis with the Claude API ------------------------------------
 const Extraction = z.object({
   title: z.string(),
   summary: z.string(),
-  content_type: z.enum(["recipe", "places", "tips", "other"]),
+  content_type: z.enum(["recipe", "places", "tips", "event", "other"]),
   folder: z.string().nullable(),
   tags: z.array(z.string()),
   recipe: z.object({
@@ -656,6 +689,7 @@ const Extraction = z.object({
     prep_ahead: z.array(z.object({ what: z.string(), when: z.string(), how: z.string().nullable() })),
     storage_safety: z.array(z.string()), leftovers: z.array(z.string()), warnings: z.array(z.string()), pairing: z.string().nullable(),
   }).nullable(),
+  event: z.lazy(() => EventShape).nullable(),
 });
 
 async function analyseWithClaudeApi(id: string) {
@@ -797,7 +831,8 @@ async function filterTiles(b: { query?: string; interests?: string; tiles?: { co
 // Taste: which creators and topics you like
 // ---------------------------------------------------------------------------
 type Signal = { u: string; saved: number; liked: number; commented: number; searched: number; following: number; last: number | null; cols: Record<string, number> };
-type TasteRow = { creators: Signal[]; topics: string[]; searches: string[]; prefs: { pinned?: string[]; hidden?: string[] }; imported_at: string | null };
+type EventPrefs = { city?: string; likes?: string; sources?: string[]; hashtags?: string[] };
+type TasteRow = { creators: Signal[]; topics: string[]; searches: string[]; prefs: { pinned?: string[]; hidden?: string[]; events?: EventPrefs }; imported_at: string | null };
 const USER_RE = /^[a-z0-9._]{1,30}$/;
 const num = (v: unknown, max = 100000) => (typeof v === "number" && isFinite(v) && v > 0 ? Math.min(Math.round(v), max) : 0);
 
@@ -875,7 +910,7 @@ async function getTaste() {
     ...[...areaCount.entries()].sort((a, b) => b[1] - a[1]).map(([name, w]) => ({ name, weight: Math.round(w), source: "saved" })),
     ...row.topics.map((name) => ({ name, weight: 0, source: "instagram" })),
   ];
-  return { creators, topics, searches: row.searches.slice(0, 60), interests, imported_at: row.imported_at };
+  return { creators, topics, searches: row.searches.slice(0, 60), interests, events: eventPrefsOut(row.prefs.events), imported_at: row.imported_at };
 }
 
 function tasteSummary(t: Awaited<ReturnType<typeof getTaste>> | null) {
@@ -925,10 +960,193 @@ async function setCreatorPref(b: { u?: string; pinned?: boolean; hidden?: boolea
   if (typeof b.hidden === "boolean") { b.hidden ? hidden.add(u) : hidden.delete(u); if (b.hidden) pinned.delete(u); }
   const { error } = await db.from("taste").upsert({
     id: "main", creators: row.creators, topics: row.topics, searches: row.searches,
-    prefs: { pinned: [...pinned], hidden: [...hidden] }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
+    prefs: { ...row.prefs, pinned: [...pinned], hidden: [...hidden] }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
   });
   if (error) throw error;
   return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Events: saved event posts, a live search ("food pop-up this Saturday") and the weekend preview
+// ---------------------------------------------------------------------------
+const EventShape = z.object({
+  name: z.string(), kind: z.enum(EVENT_KINDS), starts: z.string().nullable(), ends: z.string().nullable(), date_text: z.string().nullable(),
+  venue: z.string().nullable(), address: z.string().nullable(), city: z.string().nullable(), price: z.string().nullable(),
+  url: z.string().nullable(), recurring: z.string().nullable(), summary: z.string().nullable(),
+});
+const EventList = z.object({ events: z.array(EventShape) });
+
+const viennaDate = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Vienna" }).format(d); // YYYY-MM-DD
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+function addDays(day: string, n: number) { const d = new Date(day + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+const weekday = (day: string) => new Date(day + "T12:00:00Z").getUTCDay(); // 0 = Sunday
+const deDay = (day: string) => new Date(day + "T12:00:00Z").toLocaleDateString("de-AT", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" });
+/** Friday to Sunday of the coming weekend (from today, if it's already the weekend). */
+function weekendRange(today = viennaDate()) {
+  const wd = weekday(today);
+  if (wd === 5 || wd === 6) return { from: today, to: addDays(today, 7 - wd) };
+  if (wd === 0) return { from: today, to: today };
+  const toFri = 5 - wd;
+  return { from: addDays(today, toFri), to: addDays(today, toFri + 2) };
+}
+const lastThursday = (today: string) => addDays(today, -((weekday(today) - 4 + 7) % 7));
+
+function eventPrefsOut(p?: EventPrefs) {
+  return { city: p?.city || "Wien", likes: p?.likes ?? "", sources: p?.sources ?? [], hashtags: p?.hashtags ?? [] };
+}
+
+async function setEventPrefs(b: Item) {
+  const row = await tasteRow();
+  const next: EventPrefs = { ...(row.prefs.events ?? {}) };
+  if ("city" in b) next.city = str(b.city, 80) ?? undefined;
+  if ("likes" in b) next.likes = str(b.likes, 600) ?? undefined;
+  if ("sources" in b) next.sources = [...new Set(strs(b.sources, 80).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))];
+  if ("hashtags" in b) next.hashtags = [...new Set(strs(b.hashtags, 40).map((t) => t.toLowerCase().replace(/^#/, "").replace(/[^\p{L}\p{N}_]/gu, "")).filter(Boolean))];
+  const { error } = await db.from("taste").upsert({
+    id: "main", creators: row.creators, topics: row.topics, searches: row.searches,
+    prefs: { ...row.prefs, events: next }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+  return eventPrefsOut(next);
+}
+
+/** The "Events" topic; created (with its own tab) the first time an event is saved. */
+async function eventsFolder(): Promise<string | null> {
+  const { data: tops } = await db.from("folders").select("id,name,position").is("parent_id", null);
+  const found = (tops ?? []).find((f) => /^(events?|veranstaltungen)$/i.test(f.name));
+  if (found) return found.id;
+  const position = Math.max(0, ...(tops ?? []).map((f) => f.position ?? 0)) + 1;
+  const { data } = await db.from("folders").insert({ name: "Events", icon: "🎉", position }).select().single();
+  return data?.id ?? null;
+}
+
+const SCOUT_SYSTEM = `Du suchst Veranstaltungen für ein Paar, das gezielt ausgeht, statt sich von Algorithmen berieseln zu lassen: Partys, Clubs, Konzerte, Live-Musik, Food-Pop-ups, Märkte, Festivals, Kultur. Zuhause sind sie in Wien, oft aber auf Reisen – es gilt die genannte Stadt.
+Suche im Web nach konkreten Terminen im angegebenen Zeitraum: Programme von Lokalen, Clubs und Veranstaltern, Stadtmagazine und Kalender (in Wien z. B. Falter, Resident Advisor, wien.info, oeticket, Stadtbekannt; anderswo die lokalen Entsprechungen), Ankündigungen von Pop-ups.
+Nur Termine, die du in einer Quelle gefunden hast und die im Zeitraum liegen. Nichts erfinden; Datum, Uhrzeit und Ort genau wie in der Quelle. Lieber 6 gute als 15 vage. Pro Termin: Name, Datum und Uhrzeit, Ort mit Adresse, Art, Preis falls bekannt, Link zur Quelle, ein Satz, warum es zum Paar passt. Antworte auf Deutsch.`;
+
+/** Search the web for events, then turn the findings into a clean list. */
+async function scoutEvents(o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string }) {
+  if (!anthropic) throw new Error("Finding events needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
+  const today = viennaDate();
+  const ask = [
+    `Heute: ${deDay(today)} (${today}).`, `Stadt: ${o.city}.`,
+    `Zeitraum: ${deDay(o.from)}${o.to !== o.from ? ` bis ${deDay(o.to)}` : ""} (${o.from} bis ${o.to}).`,
+    `Gesucht: ${o.query}`,
+    o.likes ? `Was ihnen bei Events gefällt: ${o.likes}` : "",
+    o.taste ? `Was sie sonst mögen:\n${o.taste}` : "",
+  ].filter(Boolean).join("\n");
+  const messages: Anthropic.MessageParam[] = [{ role: "user", content: ask }];
+  let text = "";
+  const sources = new Set<string>();
+  for (let round = 0; round < 4; round++) {
+    const r = await anthropic.messages.create({
+      model: MODEL, max_tokens: 8000, system: SCOUT_SYSTEM, messages,
+      tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 6 }],
+    });
+    for (const b of r.content) {
+      if (b.type !== "text") continue;
+      text += b.text;
+      for (const c of b.citations ?? []) { const u = (c as { url?: string }).url; if (u) sources.add(u); }
+    }
+    if (r.stop_reason === "refusal") throw new Error("The AI declined this search.");
+    if (r.stop_reason !== "pause_turn") break;
+    messages.push({ role: "assistant", content: r.content }); // a long search paused: let it continue
+  }
+  if (!text.trim()) return [];
+  const parsed = await anthropic.messages.parse({
+    model: MODEL, max_tokens: 8000,
+    output_config: { effort: "low", format: zodOutputFormat(EventList) },
+    system: "Übertrage die gefundenen Veranstaltungen in die Liste. Nur was im Text steht, nichts ergänzen. starts/ends als JJJJ-MM-TTTHH:MM Ortszeit (ohne Uhrzeit JJJJ-MM-TT). url: Link zur Quelle oder zu den Tickets des Termins. summary: ein Satz auf Deutsch, warum es passt.",
+    messages: [{ role: "user", content: `Zeitraum ${o.from} bis ${o.to}, Stadt ${o.city}.\n\n${text.slice(0, 30000)}\n\nQuellen:\n${[...sources].slice(0, 40).join("\n")}` }],
+  });
+  const list = (parsed.parsed_output?.events ?? []).map((e) => normEvent(e)).filter((e): e is NonNullable<EventData> => !!e && !!e.name);
+  return list.filter((e) => !e.starts || (e.starts.slice(0, 10) >= o.from && e.starts.slice(0, 10) <= o.to)).slice(0, 20);
+}
+
+async function findEvents(b: Item) {
+  if (!anthropic) throw new Error("Finding events needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
+  const prefs = eventPrefsOut((await tasteRow()).prefs.events);
+  const today = viennaDate();
+  let from = typeof b.from === "string" && ISO_DAY.test(b.from) && b.from >= today ? b.from : today;
+  let to = typeof b.to === "string" && ISO_DAY.test(b.to) ? b.to : addDays(from, 6);
+  if (to < from) [from, to] = [to, from];
+  if (to > addDays(from, 31)) to = addDays(from, 31);
+  const city = str(b.city, 80) ?? prefs.city;
+  const query = str(b.q, 300) ?? "die interessantesten Veranstaltungen";
+  const { data: row, error } = await db.from("event_finds").insert({ kind: "search", query, city, date_from: from, date_to: to }).select().single();
+  if (error) throw error;
+  return await fillFind(row.id, { query, city, from, to, likes: prefs.likes });
+}
+
+async function fillFind(id: string, o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string }) {
+  try {
+    const events = await scoutEvents(o);
+    const { data } = await db.from("event_finds").update({ events, status: "ready", error: null }).eq("id", id).select().single();
+    return data;
+  } catch (e) {
+    const msg = e instanceof Anthropic.RateLimitError ? "Claude API is busy – try again in a minute." : e instanceof Error ? e.message : String(e);
+    await db.from("event_finds").update({ status: "error", error: msg }).eq("id", id);
+    throw new Error(msg);
+  }
+}
+
+/** The weekend preview: on Thursday (or the first time the app is opened after it) the assistant looks for the weekend. */
+async function startWeekly(force = false) {
+  if (!anthropic) throw new Error("The weekend preview needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
+  const { data: last } = await db.from("event_finds").select("*").eq("kind", "weekly").order("created_at", { ascending: false }).limit(1);
+  const prev = last?.[0];
+  if (prev && prev.status === "working" && Date.now() - Date.parse(prev.created_at) < 5 * 60_000) return prev; // already on it
+  if (!force && prev && viennaDate(new Date(prev.created_at)) >= lastThursday(viennaDate())) return prev;
+  const row = await tasteRow();
+  const prefs = eventPrefsOut(row.prefs.events);
+  const { from, to } = weekendRange();
+  const taste = tasteSummary(await getTaste().catch(() => null)).slice(0, 1500);
+  const query = `Das Beste fürs Wochenende: ${prefs.likes || "Food-Pop-ups, gute Konzerte und Live-Musik, Partys und Clubs, besondere Märkte"}. Gemischt, mit ein paar Geheimtipps.`;
+  const { data: created, error } = await db.from("event_finds").insert({ kind: "weekly", query, city: prefs.city, date_from: from, date_to: to }).select().single();
+  if (error) throw error;
+  runInBackground(fillFind(created.id, { query, city: prefs.city, from, to, likes: prefs.likes, taste }));
+  return created;
+}
+
+async function getEvents() {
+  const today = viennaDate();
+  const [row, { data: finds }] = await Promise.all([
+    tasteRow(), db.from("event_finds").select("*").order("created_at", { ascending: false }).limit(12),
+  ]);
+  let list = finds ?? [];
+  const wd = weekday(today);
+  if (anthropic && [4, 5, 6, 0].includes(wd)) {
+    const weekly = await startWeekly(false).catch(() => null);
+    if (weekly && !list.some((f) => f.id === weekly.id)) list = [weekly, ...list];
+  }
+  // Old searches that are over are not interesting any more.
+  const old = list.filter((f) => f.date_to && f.date_to < addDays(today, -14)).map((f) => f.id);
+  if (old.length) await db.from("event_finds").delete().in("id", old);
+  return { prefs: eventPrefsOut(row.prefs.events), finds: list.filter((f) => !old.includes(f.id)), weekend: weekendRange(today), today, ai: !!anthropic };
+}
+
+/** Keep a found event in the library (in the Events topic). */
+async function saveEvent(b: Item) {
+  const ev = normEvent(b.event);
+  if (!ev || !ev.name) throw new Error("This event has no name.");
+  const url = ev.url ?? `https://www.google.com/search?q=${encodeURIComponent([ev.name, ev.venue, ev.city, ev.date_text ?? ev.starts].filter(Boolean).join(" "))}`;
+  const { data: dup } = await db.from("items").select("*").eq("url", url).eq("title", ev.name).limit(1);
+  if (dup?.length) return { ...dup[0], duplicate: true };
+  const ig = instagramCode(url);
+  const { data, error } = await db.from("items").insert({
+    url, source: ig ? "instagram" : "web", ig_code: ig?.code ?? null,
+    folder_id: await eventsFolder(), auto_filed: false,
+    title: ev.name, summary: ev.summary, content_type: "event", event: ev, tags: [ev.kind],
+    places: ev.venue ? [{ name: ev.venue, city: ev.city, area: ev.address, kind: null, note: null }] : [],
+    status: "ready",
+  }).select().single();
+  if (error) throw error;
+  if (ev.url && !ig) runInBackground((async () => {
+    const image = meta(await fetchText(ev.url!), "og:image");
+    const cover = await storeCover(data.id, image && /^https:\/\//.test(image) ? image : null);
+    if (cover) await db.from("items").update({ cover_path: cover }).eq("id", data.id);
+  })());
+  return data;
 }
 
 // ---------------------------------------------------------------------------
@@ -1116,12 +1334,13 @@ const ANALYSIS_SCHEMA = {
   properties: {
     id: { type: "string", description: "id des Beitrags" },
     title: { type: "string" }, summary: { type: "string" },
-    content_type: { type: "string", enum: ["recipe", "places", "tips", "other"] },
+    content_type: { type: "string", enum: ["recipe", "places", "tips", "event", "other"] },
     folder: { type: "string", description: "Ordnerpfad wie in list_folders, z. B. 'Recipes › Asian'" },
     tags: { type: "array", items: { type: "string" } },
     recipe: { type: ["object", "null"], description: "{servings, total_time, complete, notes, ingredients:[{quantity,item,group}], steps:[...]}" },
     places: { type: "array", items: { type: "object" }, description: "[{name, city, area, kind, note}]" },
     tips: { type: "array", items: { type: "string" } },
+    event: { type: ["object", "null"], description: "Bei Veranstaltungen: {name, kind (club|party|concert|live_music|food|market|festival|culture|other), starts, ends (JJJJ-MM-TTTHH:MM Ortszeit), date_text, venue, address, city, price, url, recurring, summary}" },
     chef: { type: ["object", "null"], description: "Küchenchef-Auswertung: {verdict, refinement (raffiniert|solide|eher langweilig), difficulty (einfach|mittel|aufwendig), active_time, course, upgrades[], local_seasonal[{ingredient,suggestion}], in_season_now, season_note, prep_ahead[{what,when,how}], storage_safety[], leftovers[], warnings[], pairing}" },
   },
   required: ["id", "title", "content_type"],

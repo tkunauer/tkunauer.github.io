@@ -35,6 +35,7 @@
     const fish = F('Seafood & Fish', rec); F('Meat & Poultry', rec); const salads = F('Salads & Veg', rec); F('Snacks & Sides', rec); const sweets = F('Baking & Sweets', rec);
     F('Sichuan', asian); F('Japanese', asian);
     const travel = F('Travel & Places', null, '✈️'); const arg = F('Argentina', travel); const vie = F('Vienna', travel);
+    const events = F('Events', null, '🎉');
     const ai = F('AI & Tech', null, '🤖'); const home = F('Home & Interior', null, '🏡');
     const sport = F('Sport & Outdoors', null, '🚴'); const bike = F('Cycling', sport); F('Hiking', sport); F('Training', sport);
     F('Work & Business', null, '💼');
@@ -111,17 +112,55 @@
       Object.assign(ig('DEMO8'), { id: uid(), folder_id: bike.id, auto_filed: true, title: 'Rennradrunde rund um die Koralpe', author: 'kaernten.bike', cover_path: 'demo:bike', content_type: 'places', status: 'ready', created_at: daysAgo(30),
         summary: '95 km, 1.600 Höhenmeter, mit Einkehr auf der Weinebene.', tags: ['rennrad', 'koralpe', 'kärnten'],
         places: [{ name: 'Weinebene', city: 'Koralpe', area: 'Kärnten/Steiermark', kind: 'Pass', note: 'Einkehr im Alpengasthof.' }], tips: ['Im Uhrzeigersinn fahren – die Abfahrt ist schöner.'] }),
+      Object.assign(ig('DEMO11'), { id: uid(), folder_id: events.id, auto_filed: true, title: 'Ramen-Pop-up im Hinterhof', author: 'noodlelab', cover_path: 'demo:noodles', content_type: 'event', status: 'ready', created_at: daysAgo(2),
+        summary: 'Eine Nacht Tonkotsu-Ramen vom Gastkoch, nur 60 Schüsseln – first come, first served.', tags: ['food'],
+        event: { name: 'Ramen-Pop-up im Hinterhof', kind: 'food', starts: nextWeekday(6, '18:00'), ends: null, date_text: 'Samstag ab 18 Uhr', venue: 'Hinterhof-Kantine', address: 'Neubaugasse 1, 1070 Wien', city: 'Wien', price: '16 € pro Schüssel', url: null, recurring: null, summary: 'Nur 60 Schüsseln – früh kommen.' } }),
+      Object.assign(ig('DEMO12'), { id: uid(), folder_id: events.id, auto_filed: true, title: 'Disco-Nacht, nur Vinyl', author: 'keller.fuenfzehn', cover_path: 'demo:ai', content_type: 'event', status: 'ready', created_at: daysAgo(4),
+        summary: 'Disco, Boogie und Italo bis 5 Uhr früh, nur Vinyl.', tags: ['club'],
+        event: { name: 'Disco-Nacht, nur Vinyl', kind: 'club', starts: nextWeekday(5, '23:00'), ends: null, date_text: 'Freitag 23 Uhr', venue: 'Keller 15', address: null, city: 'Wien', price: '12 €', url: null, recurring: 'jeden ersten Freitag im Monat', summary: null } }),
+      Object.assign(ig('DEMO13'), { id: uid(), folder_id: events.id, auto_filed: true, title: 'Jazz-Session in der Bar', author: 'jazz.am.eck', cover_path: 'demo:cafe', content_type: 'event', status: 'ready', created_at: daysAgo(10),
+        summary: 'Offene Jam-Session, Eintritt frei.', tags: ['live_music'],
+        event: { name: 'Jazz-Session in der Bar', kind: 'live_music', starts: dayPlus(9, '20:30'), ends: null, date_text: 'Donnerstag 20:30', venue: 'Bar am Eck', address: null, city: 'Wien', price: 'Eintritt frei', url: null, recurring: 'jeden Donnerstag', summary: null } }),
+      Object.assign(ig('DEMO14'), { id: uid(), folder_id: events.id, auto_filed: true, title: 'Naturwein-Markt', author: 'weinmarkt', cover_path: 'demo:pasta', content_type: 'event', status: 'ready', created_at: daysAgo(20),
+        summary: '30 Winzerinnen und Winzer, kleine Teller.', tags: ['market'],
+        event: { name: 'Naturwein-Markt', kind: 'market', starts: dayPlus(-6, '14:00'), ends: null, date_text: 'Sonntag', venue: 'Markthalle', address: null, city: 'Wien', price: '25 €', url: null, recurring: null, summary: null } }),
       Object.assign(ig('DEMO9'), { id: uid(), folder_id: null, auto_filed: true, title: null, author: 'pastagram', cover_path: 'demo:pasta', status: 'waiting_ai', created_at: daysAgo(0),
         caption: 'Cacio e pepe like in Rome 🇮🇹 200g tonnarelli, 80g pecorino romano, 2 tsp black pepper…' }),
     ];
     const asks = [{ id: uid(), question: 'Was können wir am Wochenende für Gäste kochen, das sich gut vorbereiten lässt?', item_id: null, created_at: daysAgo(2),
       answer: 'Zwei Rezepte aus eurer Library passen sehr gut:\n- **Kärntner Kasnudeln** – roh einfrieren, am Tag nur kochen und braune Butter machen.\n- **Wolfsbarsch in Salzkruste** – Kruste am Vortag mischen, Show-Effekt beim Aufbrechen.\n\nAls Vorspeise die **Karotten-Tomaten-Suppe**, die sich bis zu 3 Tage vorher kochen lässt.',
       sources: [{ id: items[1].id, title: items[1].title }, { id: items[2].id, title: items[2].title }, { id: items[3].id, title: items[3].title }] }];
-    return { folders, items, asks };
+    return { folders, items, asks, finds: [demoWeekly()] };
+  }
+
+  // Events in the demo are made up and placed around today's date.
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const dayStr = (d) => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  function dayPlus(n, time) { const d = new Date(); d.setDate(d.getDate() + n); return dayStr(d) + (time ? 'T' + time : ''); }
+  function nextWeekday(wd, time) { const now = new Date().getDay(); let n = (wd - now + 7) % 7; if (n === 0 && wd !== now) n = 7; return dayPlus(n, time); }
+  function weekendDays() { const wd = new Date().getDay(); if (wd === 5 || wd === 6) return [0, 7 - wd]; if (wd === 0) return [0, 0]; return [5 - wd, 7 - wd]; }
+  const POOL = [
+    ['Supper Club: Levante-Abend', 'food', 'Kleine Küche im 2. Bezirk', '19:00', '45 € mit Weinbegleitung', 'Acht Gänge, ein langer Tisch – passt zu eurer Liebe für Pop-ups.'],
+    ['Street-Food-Markt in der Halle', 'market', 'Alte Markthalle', '12:00', 'Eintritt frei', '25 Stände, viel Asiatisches.'],
+    ['House & Disco bis Sonnenaufgang', 'club', 'Club unter der Brücke', '23:00', '15 €', 'Zwei Floors, Disco-Klassiker und House.'],
+    ['Akustik-Konzert im Hof', 'concert', 'Kulturhof', '20:00', '22 €', 'Singer-Songwriterin, sehr intim.'],
+    ['Jazz am Sonntag', 'live_music', 'Bar am Eck', '18:00', 'Eintritt frei', 'Entspannter Ausklang des Wochenendes.'],
+    ['Taco-Pop-up mit Mezcal-Bar', 'food', 'Hinterhof-Kantine', '17:00', 'ab 4 € pro Taco', 'Gastköche aus Oaxaca, nur ein Abend.'],
+    ['Vinyl-Flohmarkt', 'market', 'Stadtbahnbögen', '10:00', 'Eintritt frei', 'Für Plattenjäger.'],
+    ['Ausstellung: Junge Fotografie', 'culture', 'Galerie am Kanal', '11:00', '8 €', 'Letztes Wochenende der Schau.'],
+  ];
+  function poolEvents(from, kinds, n) {
+    return POOL.filter((p) => !kinds.length || kinds.includes(p[1])).slice(0, n).map((p, k) => ({
+      name: p[0], kind: p[1], starts: dayPlus(from + (k % 3 === 2 && from < 6 ? 1 : 0), p[3]), ends: null, date_text: null, venue: p[2], address: null,
+      city: 'Wien', price: p[4], url: 'https://example.com/demo-event-' + (k + 1), recurring: null, summary: p[5] + ' (Demo)' }));
+  }
+  function demoWeekly() {
+    const [a, b] = weekendDays();
+    return { id: uid(), kind: 'weekly', query: 'Wochenende', city: 'Wien', date_from: dayPlus(a), date_to: dayPlus(b), status: 'ready', error: null, created_at: new Date().toISOString(), events: poolEvents(a, [], 6) };
   }
 
   let db = null;
-  const KEY = 'library.demo.v3'; // v3: topics with icons and categories
+  const KEY = 'library.demo.v4'; // v4: topics with icons and categories, events
   function load() {
     if (db) return db;
     try { db = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { db = null; }
@@ -193,6 +232,34 @@
       interests: [DEMO_INTEREST('Rennradfahren', 'Ich fange mit Rennradfahren an und will fitter und schneller werden.')],
     };
   }
+  function eventPrefs() { return Object.assign({ city: 'Wien', likes: 'Food-Pop-ups und Supper Clubs, House und Disco, Jazz-Bars, Naturwein', sources: ['noodlelab', 'keller.fuenfzehn'], hashtags: ['foodpopupwien', 'wienevents'] }, db.eventPrefs || {}); }
+  async function eventsApi(method, path, body) {
+    db.finds = db.finds || [demoWeekly()];
+    const ai = true;
+    if (method === 'GET' && path === '/events') {
+      const t = new Date(); const today = dayStr(t);
+      if (!db.finds.some((f) => f.kind === 'weekly' && f.date_to >= today)) db.finds.unshift(demoWeekly());
+      save(); return clone({ prefs: eventPrefs(), finds: db.finds, today, ai });
+    }
+    if (method === 'POST' && path === '/events/find') {
+      await wait(1800);
+      const q = String(body.q || '').toLowerCase();
+      const kinds = [['food', /food|supper|essen/], ['club', /clubnächte|partys/], ['concert', /konzert/], ['live_music', /live/], ['market', /märkt|markt/], ['culture', /ausstell|kultur|kino/]].filter(([, re]) => re.test(q)).map(([k]) => k);
+      const from = body.from ? Math.round((new Date(body.from + 'T12:00:00') - new Date(dayStr(new Date()) + 'T12:00:00')) / 864e5) : 0;
+      const f = { id: uid(), kind: 'search', query: body.q, city: body.city || 'Wien', date_from: body.from, date_to: body.to, status: 'ready', error: null, created_at: new Date().toISOString(), events: poolEvents(Math.max(0, from), kinds, 5) };
+      db.finds.unshift(f); save(); return clone(f);
+    }
+    if (method === 'POST' && path === '/events/weekly') { await wait(1200); const f = demoWeekly(); db.finds.unshift(f); save(); return clone(f); }
+    if (method === 'POST' && path === '/events/save') {
+      const e = body.event || {};
+      const folder = db.folders.find((f) => !f.parent_id && f.name === 'Events');
+      const it = { id: uid(), source: 'web', ig_code: null, url: e.url || 'https://example.com', folder_id: folder ? folder.id : null, auto_filed: false, title: e.name, summary: e.summary, content_type: 'event', event: e, tags: [e.kind], status: 'ready', created_at: new Date().toISOString(), cover_path: null };
+      db.items.unshift(it); save(); return clone(it);
+    }
+    if (method === 'PATCH' && path === '/events/prefs') { db.eventPrefs = Object.assign({}, db.eventPrefs, body); save(); return clone(eventPrefs()); }
+    throw new Error('Not available in the demo');
+  }
+
   async function api(method, path, body) {
     load(); body = body || {};
     await wait(150);
@@ -211,7 +278,8 @@
     }
     if (method === 'POST' && path === '/queue/scrape') return { done: 0, remaining: 0 };
     if (method === 'POST' && path === '/import') throw new Error('Import isn’t available in the demo.');
-    if (method === 'GET' && path === '/taste') return clone(db.taste || (db.taste = DEMO_TASTE()));
+    if (method === 'GET' && path === '/taste') { const t = db.taste || (db.taste = DEMO_TASTE()); return clone(Object.assign({}, t, { events: eventPrefs() })); }
+    if (path.startsWith('/events')) return eventsApi(method, path, body);
     if (method === 'POST' && path === '/taste/import') throw new Error('Import isn’t available in the demo.');
     if (path.startsWith('/interests')) {
       const t = db.taste || (db.taste = DEMO_TASTE()); t.interests = t.interests || [];
