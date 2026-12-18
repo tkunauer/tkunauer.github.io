@@ -1,12 +1,17 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      1.0.0
-// @description  Use Instagram on purpose: search and saved posts only. No feed, no Reels tab, no Explore, no Stories, and a daily time limit.
+// @version      2.0.0
+// @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
 // @run-at       document-start
-// @grant        none
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM.xmlHttpRequest
+// @grant        GM_xmlhttpRequest
+// @connect      supabase.co
+// @connect      *
 // @downloadURL  https://tkunauer.github.io/instagram-focus/instagram-focus.user.js
 // @updateURL    https://tkunauer.github.io/instagram-focus/instagram-focus.user.js
 // ==/UserScript==
@@ -26,12 +31,14 @@
     nextDailyMinutes: null, // increases only take effect the next day
     username: '',
     quick: [
-      'Buenos Aires restaurants',
-      'easy weeknight dinner recipes',
-      'Lisbon travel tips',
-      'minimalist interior design',
-      'capsule wardrobe',
+      'rezepte karotten tomaten',
+      'one pot pasta',
+      'buenos aires restaurants',
+      'vienna hidden spots',
+      'ai tools tips',
     ],
+    interests: 'Kochen und Rezepte, Reisen, praktische AI-Tipps, Interior, Sport, News',
+    filter: true,
     recent: [],
     day: '',
     usedSeconds: 0,
@@ -62,6 +69,123 @@
 
   function limitSeconds(s) { return s.dailyMinutes * 60 + (s.bonusUsed ? BONUS_SECONDS : 0); }
   function secondsLeft(s) { return Math.max(0, limitSeconds(s) - s.usedSeconds); }
+
+  /* ------------------------------------------------------------------ *
+   * Our Library connection (kept in the script's own storage, not the page's)
+   * ------------------------------------------------------------------ */
+  const LIB_APP = 'https://tkunauer.github.io/library/';
+  let conn = null; // { api, code }
+  const gm = typeof GM !== 'undefined' ? GM : null;
+
+  async function loadConn() {
+    try { if (gm && gm.getValue) conn = JSON.parse((await gm.getValue('igf.library', '')) || 'null'); } catch (e) { conn = null; }
+    if (!conn) { try { conn = JSON.parse(localStorage.getItem('igFocus.library') || 'null'); } catch (e) { conn = null; } }
+    return conn;
+  }
+  async function saveConn(c) {
+    conn = c;
+    const v = c ? JSON.stringify(c) : '';
+    if (gm && gm.setValue) { try { await gm.setValue('igf.library', v); return; } catch (e) { /* fall through */ } }
+    try { if (c) localStorage.setItem('igFocus.library', v); else localStorage.removeItem('igFocus.library'); } catch (e) { /* ignore */ }
+  }
+  function decodeSetup(text) {
+    const c = JSON.parse(decodeURIComponent(escape(atob(String(text).trim()))));
+    if (!c.a || !c.c) throw new Error('bad code');
+    return { api: String(c.a).replace(/\/+$/, ''), code: String(c.c) };
+  }
+  // One-tap connect from the Library app: instagram.com/#igf-setup=<setup code>. Removed from the address right away.
+  async function takeSetupFromHash() {
+    const m = location.hash.match(/igf-setup=([^&]+)/);
+    if (!m) return false;
+    history.replaceState(null, '', location.pathname + location.search);
+    try { await saveConn(decodeSetup(decodeURIComponent(m[1]))); toast('Connected to Our Library ✓'); return true; }
+    catch (e) { toast('That setup link didn’t work – paste the setup code in Settings instead.'); return false; }
+  }
+
+  // Cross-site requests go through the userscript manager (Instagram's page rules would block a plain fetch).
+  function libRequest(method, path, body) {
+    return new Promise((resolve, reject) => {
+      if (!conn) return reject(new Error('Not connected to Our Library yet – open Settings on the Focus home.'));
+      const xhr = (gm && gm.xmlHttpRequest) || (typeof GM_xmlhttpRequest !== 'undefined' ? GM_xmlhttpRequest : null);
+      const url = conn.api + path;
+      const headers = { 'content-type': 'application/json', 'x-space-code': conn.code };
+      const done = (status, text) => {
+        let data = {}; try { data = JSON.parse(text || '{}'); } catch (e) { /* ignore */ }
+        if (status >= 200 && status < 300) resolve(data); else reject(new Error(data.error || ('Library error ' + status)));
+      };
+      if (xhr) {
+        xhr({ method, url, headers, data: body ? JSON.stringify(body) : undefined, timeout: 30000,
+          onload: (r) => done(r.status, r.responseText != null ? r.responseText : r.response),
+          onerror: () => reject(new Error('Could not reach Our Library')), ontimeout: () => reject(new Error('Our Library took too long')) });
+      } else {
+        fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined })
+          .then((r) => r.text().then((t) => done(r.status, t))).catch(() => reject(new Error('Could not reach Our Library')));
+      }
+    });
+  }
+
+  function toast(msg) {
+    if (!document.body) return setTimeout(() => toast(msg), 300);
+    let t = document.getElementById('igf-toast');
+    if (!t) { t = document.createElement('div'); t.id = 'igf-toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+    t.textContent = msg; t.classList.add('igf-show');
+    clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('igf-show'), 2600);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Reading the post you're looking at (only what your browser already shows you)
+   * ------------------------------------------------------------------ */
+  const CODE_RE = /\/(?:[\w.]+\/)?(p|reel|reels|tv)\/([\w-]+)/;
+  function codeOf(href) { const m = String(href || '').match(CODE_RE); return m ? m[2] : null; }
+  function postUrl(code, href) { return 'https://www.instagram.com/' + (/\/reels?\//.test(href || '') ? 'reel' : 'p') + '/' + code + '/'; }
+
+  function unescapeJson(str) { try { return JSON.parse('"' + str + '"'); } catch (e) { return null; } }
+
+  function pageData(code) {
+    const out = { caption: null, author: null, image_url: null, video_url: null };
+    const ogUrl = (document.querySelector('meta[property="og:url"]') || {}).content || '';
+    if (ogUrl.includes(code)) {
+      out.image_url = (document.querySelector('meta[property="og:image"]') || {}).content || null;
+      const d = (document.querySelector('meta[property="og:description"]') || {}).content || '';
+      const m = d.match(/:\s*["“](.*)["”]\s*$/s); // 'N likes, M comments - user on date: "caption"'
+      if (m) out.caption = m[1];
+    }
+    // The caption shown on the page (Instagram renders it as a heading next to the post).
+    const scope = document.querySelector('main') || document.body;
+    let best = '';
+    scope.querySelectorAll('h1').forEach((h) => { const t = (h.innerText || '').trim(); if (t.length > best.length) best = t; });
+    if (best.length > (out.caption || '').length) out.caption = best;
+    // Data Instagram already sent to your browser for this post: full caption, author, video file.
+    for (const sc of document.querySelectorAll('script[type="application/json"], script:not([src])')) {
+      const t = sc.textContent || '';
+      const at = t.indexOf(code);
+      if (at < 0 || t.length < 200) continue;
+      const near = t.slice(Math.max(0, at - 20000), at + 60000);
+      if (!out.video_url) { const v = near.match(/"video_url":"([^"]+)"/) || near.match(/"video_versions":\[\{[^\]]*?"url":"([^"]+)"/); if (v) out.video_url = unescapeJson(v[1]); }
+      if (!out.author) { const u = near.match(/"owner":\{[^}]*?"username":"([\w.]+)"/) || near.match(/"user":\{[^}]*?"username":"([\w.]+)"/); if (u) out.author = u[1]; }
+      const c = near.match(/"caption":\{[^{}]*?"text":"((?:[^"\\]|\\.)*)"/);
+      if (c) { const txt = unescapeJson(c[1]); if (txt && txt.length > (out.caption || '').length) out.caption = txt; }
+      if (!out.image_url) { const im = near.match(/"display_url":"([^"]+)"/) || near.match(/"image_versions2":\{"candidates":\[\{[^\]]*?"url":"([^"]+)"/); if (im) out.image_url = unescapeJson(im[1]); }
+    }
+    if (!out.image_url) {
+      const img = scope.querySelector('article img[srcset], main img[srcset]');
+      if (img) out.image_url = img.currentSrc || img.src;
+    }
+    if (out.video_url && !/^https:/.test(out.video_url)) out.video_url = null; // blob: players can't be passed on
+    return out;
+  }
+
+  const savedCodes = new Set();
+  async function saveToLibrary(code, href, extra) {
+    if (!conn) { toast('Connect Our Library first: Focus home → Settings.'); return false; }
+    const body = Object.assign({ url: postUrl(code, href) }, extra || {});
+    try {
+      const r = await libRequest('POST', '/items', body);
+      savedCodes.add(code);
+      toast(r.duplicate ? 'Already in your library ✓' : 'Saved ✓ – sorting it into your library');
+      return true;
+    } catch (e) { toast(e.message); return false; }
+  }
 
   /* ------------------------------------------------------------------ *
    * Routing: decide what each Instagram page is allowed to be
@@ -150,6 +274,35 @@
       box-shadow: 0 2px 10px rgba(0,0,0,.25); cursor: pointer;
     }
     @media (min-width: 768px) { #igf-pill { bottom: 20px; right: 20px; } }
+
+    #igf-toast {
+      position: fixed; left: 50%; bottom: 130px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
+      z-index: 2147483647; background: #1d1b19; color: #fff; border-radius: 999px; padding: 10px 16px; max-width: calc(100vw - 32px);
+      font: 600 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; transition: opacity .2s, transform .2s; text-align: center;
+    }
+    #igf-toast.igf-show { opacity: 1; transform: translate(-50%, 0); }
+    #igf-save {
+      position: fixed; left: 12px; bottom: 76px; z-index: 2147483645; border: 0; border-radius: 999px; padding: 11px 16px;
+      background: #c96442; color: #fff; font: 700 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      box-shadow: 0 2px 12px rgba(0,0,0,.3); cursor: pointer;
+    }
+    #igf-save.igf-done { background: #2f6f5e; }
+    @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 150px; } }
+    .igf-tile { position: relative !important; }
+    .igf-add {
+      position: absolute; right: 6px; bottom: 6px; z-index: 5; width: 34px; height: 34px; border-radius: 999px; border: 0;
+      background: rgba(201,100,66,.95); color: #fff; font: 700 22px/34px -apple-system, sans-serif; text-align: center; padding: 0;
+      box-shadow: 0 1px 6px rgba(0,0,0,.35); cursor: pointer;
+    }
+    .igf-add.igf-done { background: rgba(47,111,94,.95); font-size: 17px; }
+    .igf-off { opacity: .14; filter: grayscale(1); transition: opacity .2s; }
+    .igf-off:hover { opacity: .6; }
+    #igf-filterbar {
+      position: fixed; left: 50%; top: 8px; transform: translateX(-50%); z-index: 2147483645; display: flex; gap: 8px; align-items: center;
+      background: rgba(29,27,25,.9); color: #fff; border-radius: 999px; padding: 6px 6px 6px 12px; max-width: calc(100vw - 24px);
+      font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #igf-filterbar button { border: 0; border-radius: 999px; padding: 6px 10px; background: #fff; color: #1d1b19; font: inherit; cursor: pointer; }
   `;
 
   function injectCSS() {
@@ -245,6 +398,14 @@
       el('h2', { text: 'Quick searches' }),
       el('div', { class: 'igf-chips' }, s.quick.map(chip)),
 
+      el('h2', { text: 'Our Library' }),
+      el('div', { class: 'igf-card' }, [
+        el('p', { class: 'igf-muted', style: 'margin-bottom:12px', text: conn
+          ? 'Connected. Tap + on any result, or “Save to library” on a post – the AI sorts it and writes up recipes.'
+          : 'Not connected yet. In the Library app: Settings → “Connect Instagram Focus”, or paste the setup code under Settings below.' }),
+        el('div', { class: 'igf-row' }, [el('a', { class: 'igf-btn', href: LIB_APP, text: 'Open our library' })]),
+      ]),
+
       el('h2', { text: 'Your saved posts' }),
       el('div', { class: 'igf-card' }, [
         savedHref
@@ -277,6 +438,11 @@
     const mins = el('input', { type: 'number', min: '1', max: '240', value: String(s.nextDailyMinutes || s.dailyMinutes) });
     const quick = el('textarea', { rows: '5' });
     quick.value = s.quick.join('\n');
+    const interests = el('textarea', { rows: '3' });
+    interests.value = s.interests || '';
+    const filterOn = el('input', { type: 'checkbox', style: 'width:auto;margin-right:8px' });
+    filterOn.checked = s.filter !== false;
+    const setup = el('textarea', { rows: '3', placeholder: conn ? 'Connected ✓ – paste a new code to change' : 'Paste the setup code from the Library app (Settings → Invite your partner)' });
     const msg = el('p', { class: 'igf-muted', style: 'margin-top:10px' });
 
     function onSave(e) {
@@ -284,6 +450,11 @@
       const st = load();
       st.username = user.value.trim().replace(/^@/, '');
       st.quick = quick.value.split('\n').map((q) => q.trim()).filter(Boolean).slice(0, 12);
+      st.interests = interests.value.trim().slice(0, 600);
+      st.filter = filterOn.checked;
+      if (setup.value.trim()) {
+        try { saveConn(decodeSetup(setup.value)).then(() => renderHome()); } catch (err) { toast('That setup code doesn’t look right'); }
+      }
       const m = Math.max(1, Math.min(240, parseInt(mins.value, 10) || st.dailyMinutes));
       let note = 'Saved.';
       if (m > st.dailyMinutes) { st.nextDailyMinutes = m; note = 'Saved. The higher limit (' + m + ' min) starts tomorrow.'; }
@@ -303,6 +474,9 @@
         el('label', { text: 'Your Instagram username (for the Saved link)' }), user,
         el('label', { text: 'Daily limit in minutes (raising it only applies from tomorrow)' }), mins,
         el('label', { text: 'Quick searches (one per line)' }), quick,
+        el('label', { text: 'Your interests (the AI filter keeps results about these on profiles)' }), interests,
+        el('label', { style: 'display:flex;align-items:center;color:inherit' }, [filterOn, 'Dim off-topic results with AI (about 0.01 cent per page)']),
+        el('label', { text: 'Our Library setup code' }), setup,
         el('div', { style: 'margin-top:14px' }, [el('button', { type: 'submit', text: 'Save settings' })]),
         msg,
       ]),
@@ -375,8 +549,114 @@
     } else {
       removeRoot();
       renderPill();
+      renderSaveButton();
+      scanTiles();
     }
+    if (route.type !== 'allow') { removeSaveButton(); removeFilterBar(); }
     lastHref = href;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Save buttons: on a single post, and a + on every tile in a grid
+   * ------------------------------------------------------------------ */
+  function currentPostCode() { return codeOf(location.pathname); }
+  function removeSaveButton() { const b = document.getElementById('igf-save'); if (b) b.remove(); }
+  function renderSaveButton() {
+    const code = currentPostCode();
+    if (!code) return removeSaveButton();
+    let b = document.getElementById('igf-save');
+    if (!b) {
+      b = el('button', { id: 'igf-save', type: 'button' });
+      b.addEventListener('click', async () => {
+        const c = currentPostCode(); if (!c || b.disabled) return;
+        b.disabled = true; b.textContent = 'Saving…';
+        const ok = await saveToLibrary(c, location.pathname, pageData(c));
+        b.disabled = false; renderSaveButton(); if (!ok) b.textContent = '＋ Save to library';
+      });
+      document.body.appendChild(b);
+    }
+    const done = savedCodes.has(code);
+    b.dataset.code = code;
+    b.classList.toggle('igf-done', done);
+    const label = done ? '✓ In your library' : '＋ Save to library';
+    if (b.textContent !== label && !b.disabled) b.textContent = label;
+  }
+
+  const verdicts = {}; // code -> { keep, saved }
+  let pending = new Map();
+  let filterTimer = null;
+  let shownOff = false;
+
+  function pageQuery() {
+    const p = location.pathname;
+    if (/^\/explore\/search\//.test(p)) return new URLSearchParams(location.search).get('q') || '';
+    const tag = p.match(/^\/explore\/tags\/([^/]+)/);
+    if (tag) return '#' + decodeURIComponent(tag[1]);
+    return '';
+  }
+  function isGridPage() { return !currentPostCode() && classify(location.pathname).type === 'allow'; }
+
+  function scanTiles() {
+    if (!document.body) return;
+    const s = load();
+    document.querySelectorAll('a[href*="/p/"], a[href*="/reel/"]').forEach((a) => {
+      const img = a.querySelector('img');
+      if (!img) return;
+      const code = codeOf(a.getAttribute('href'));
+      if (!code || code === currentPostCode()) return;
+      if (!a.classList.contains('igf-tile')) {
+        a.classList.add('igf-tile');
+        const add = el('button', { class: 'igf-add', type: 'button', 'aria-label': 'Save to library', text: '+' });
+        add.addEventListener('click', async (e) => {
+          e.preventDefault(); e.stopPropagation();
+          if (add.disabled) return; add.disabled = true;
+          const alt = img.getAttribute('alt') || '';
+          const ok = await saveToLibrary(code, a.getAttribute('href'), { fallback_text: alt || null, image_url: img.currentSrc || img.src || null });
+          add.disabled = false; if (ok) { add.classList.add('igf-done'); add.textContent = '✓'; }
+        }, true);
+        a.appendChild(add);
+        if (!(code in verdicts) && isGridPage()) pending.set(code, img.getAttribute('alt') || '');
+      }
+      const v = verdicts[code];
+      const btn = a.querySelector('.igf-add');
+      if (v && v.saved && btn && !btn.classList.contains('igf-done')) { btn.classList.add('igf-done'); btn.textContent = '✓'; }
+      const off = !!(v && !v.keep && !v.saved && s.filter !== false && !shownOff);
+      if (a.classList.contains('igf-off') !== off) a.classList.toggle('igf-off', off);
+    });
+    if (pending.size && conn && !filterTimer) filterTimer = setTimeout(runFilter, 700);
+    renderFilterBar();
+  }
+
+  async function runFilter() {
+    filterTimer = null;
+    const batch = Array.from(pending.entries()).slice(0, 40);
+    batch.forEach(([c]) => pending.delete(c));
+    const s = load();
+    if (s.filter === false) { batch.forEach(([c]) => { verdicts[c] = { keep: true, saved: false }; }); return; }
+    try {
+      const r = await libRequest('POST', '/filter', { query: pageQuery(), interests: s.interests, tiles: batch.map(([code, text]) => ({ code, text })) });
+      const keep = new Set(r.keep || []); const saved = new Set(r.saved || []);
+      batch.forEach(([c]) => { verdicts[c] = { keep: keep.has(c), saved: saved.has(c) }; if (saved.has(c)) savedCodes.add(c); });
+    } catch (e) {
+      batch.forEach(([c]) => { verdicts[c] = { keep: true, saved: false }; });
+    }
+    scanTiles();
+  }
+
+  function removeFilterBar() { const b = document.getElementById('igf-filterbar'); if (b) b.remove(); }
+  function renderFilterBar() {
+    const offCount = Object.keys(verdicts).filter((c) => !verdicts[c].keep && !verdicts[c].saved && document.querySelector('a.igf-tile[href*="' + c + '"]')).length;
+    if (!isGridPage() || !offCount || load().filter === false) return removeFilterBar();
+    let b = document.getElementById('igf-filterbar');
+    if (!b) {
+      b = el('div', { id: 'igf-filterbar' }, [el('span'), el('button', { type: 'button' })]);
+      b.querySelector('button').addEventListener('click', () => { shownOff = !shownOff; scanTiles(); });
+      document.body.appendChild(b);
+    }
+    const label = shownOff ? offCount + ' off-topic shown' : offCount + ' off-topic dimmed';
+    if (b.firstChild.textContent !== label) b.firstChild.textContent = label;
+    const btxt = shownOff ? 'Dim' : 'Show';
+    if (b.lastChild.textContent !== btxt) b.lastChild.textContent = btxt;
   }
 
   function tick() {
@@ -391,8 +671,11 @@
   }
 
   injectCSS();
-  function start() {
+  async function start() {
+    await loadConn();
+    await takeSetupFromHash();
     update(true);
+    setInterval(() => { if (classify(location.pathname).type === 'allow') { scanTiles(); renderSaveButton(); } }, 800);
     setInterval(tick, 1000);
     // Instagram is a single-page app: catch in-app navigation quickly.
     let seen = location.href;

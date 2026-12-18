@@ -12,6 +12,7 @@
 //   GET    /library                 -> { folders, items, asks, ai }
 //   POST   /ask                     { question, item_id? } -> { answer, sources }  (needs the API key)
 //   POST   /queue/analyse           -> analyse up to 3 waiting posts (after an import)
+//   POST   /filter                  { query?, interests?, tiles: [{ code, text }] } -> { keep, saved }  (Instagram Focus)
 //   POST   /items                   { url | text, folder_id?, note? } -> item
 //   PATCH  /items/:id               { folder_id?, title?, note?, caption?, recipe?, places?, tips?, chef? }
 //   POST   /items/:id/reprocess     { caption? }  -> read the post again (optionally with pasted caption)
@@ -89,6 +90,7 @@ Deno.serve(async (req) => {
     if (req.method === "POST" && path === "/import") return json(await importEntries(body));
     if (req.method === "POST" && path === "/queue/analyse") return json(await queueAnalyse());
     if (req.method === "POST" && path === "/ask") return json(await ask(body));
+    if (req.method === "POST" && path === "/filter") return json(await filterTiles(body));
     if (req.method === "DELETE" && parts[0] === "asks" && parts[1]) return json(await deleteAsk(parts[1]));
 
     if (parts[0] === "items") {
@@ -228,7 +230,13 @@ async function deleteFolder(id: string) {
 
 const URL_RE = /https?:\/\/[^\s<>"']+/i;
 
-async function createItem(b: { url?: string; text?: string; folder_id?: string | null; note?: string; caption?: string }) {
+type NewItem = {
+  url?: string; text?: string; folder_id?: string | null; note?: string; caption?: string;
+  // Sent by the Instagram Focus script, which sees the post while you're logged in:
+  author?: string; image_url?: string; video_url?: string; fallback_text?: string;
+};
+
+async function createItem(b: NewItem) {
   const raw = `${b.url ?? ""} ${b.text ?? ""}`;
   const match = raw.match(URL_RE);
   if (!match) throw new Error("No link found");
@@ -248,14 +256,22 @@ async function createItem(b: { url?: string; text?: string; folder_id?: string |
     folder_id: b.folder_id || null,
     auto_filed: !b.folder_id,
     note: (b.note ?? "").slice(0, 2000),
-    caption: b.caption ?? null,
+    caption: str(b.caption, 20000),
+    author: str(b.author, 80),
+    extra: pageExtra(b),
     status: "pending",
   }).select().single();
   if (error) throw error;
 
   // Fetching caption and cover is free; the AI step follows in the Claude app (or via the Claude API if set up).
-  runInBackground(gather(data.id, b.caption ?? null).then((ok) => { if (ok && anthropic) return analyseWithClaudeApi(data.id); }));
+  runInBackground(gather(data.id, str(b.caption, 20000)).then((ok) => { if (ok && anthropic) return analyseWithClaudeApi(data.id); }));
   return data;
+}
+
+function pageExtra(b: NewItem) {
+  const httpsUrl = (u?: string) => (typeof u === "string" && /^https:\/\/[^\s]+$/.test(u) ? u.slice(0, 2000) : null);
+  const extra = { image_url: httpsUrl(b.image_url), video_url: httpsUrl(b.video_url), fallback_text: str(b.fallback_text, 3000) };
+  return extra.image_url || extra.video_url || extra.fallback_text ? extra : null;
 }
 
 async function updateItem(id: string, b: Record<string, unknown>) {
@@ -481,9 +497,10 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
     const scraped: Scraped = item.source === "instagram"
       ? await scrapeInstagram(item.ig_code)
       : await scrapeWeb(item.url).catch(() => ({ title: null, author: null, caption: null, image: null, jsonLdRecipe: null }));
-    const caption = pastedCaption ?? item.caption ?? scraped.caption;
+    // Caption read by the Instagram Focus script (logged in) beats the public page; the tile's alt text is the last resort.
+    const caption = pastedCaption ?? item.caption ?? scraped.caption ?? item.extra?.fallback_text ?? null;
     let cover_path = item.cover_path;
-    const fresh = await storeCover(id, scraped.image);
+    const fresh = await storeCover(id, scraped.image ?? item.extra?.image_url ?? null);
     if (fresh) {
       if (cover_path) await db.storage.from(BUCKET).remove([cover_path]);
       cover_path = fresh;
@@ -494,7 +511,7 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
       author: scraped.author ?? item.author,
       cover_path,
       title: item.title ?? scraped.title ?? null,
-      extra: scraped.jsonLdRecipe ? { jsonld_recipe: scraped.jsonLdRecipe } : item.extra ?? null,
+      extra: scraped.jsonLdRecipe ? { ...(item.extra ?? {}), jsonld_recipe: scraped.jsonLdRecipe } : item.extra ?? null,
       status: hasText ? "waiting_ai" : "needs_caption",
       error: hasText ? null : "Couldn't read the caption automatically. Paste it in to extract the recipe or tips.",
     }).eq("id", id);
@@ -712,6 +729,41 @@ async function ask(b: { question?: string; item_id?: string }) {
     if (e instanceof Anthropic.RateLimitError) throw new Error("The assistant is busy – try again in a minute.");
     if (e instanceof Anthropic.APIError) throw new Error(`Claude API error: ${e.message}`);
     throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Instagram Focus: which search results are worth seeing
+// ---------------------------------------------------------------------------
+const FilterResult = z.object({ keep: z.array(z.string()) });
+
+async function filterTiles(b: { query?: string; interests?: string; tiles?: { code?: string; text?: string }[] }) {
+  const tiles = (b.tiles ?? [])
+    .map((t) => ({ code: String(t.code ?? "").replace(/[^\w-]/g, "").slice(0, 40), text: String(t.text ?? "").replace(/\s+/g, " ").slice(0, 400) }))
+    .filter((t) => t.code).slice(0, 40);
+  if (!tiles.length) return { keep: [], saved: [] };
+  const { data: known } = await db.from("items").select("ig_code").in("ig_code", tiles.map((t) => t.code));
+  const saved = (known ?? []).map((k) => k.ig_code);
+  if (!anthropic) return { keep: tiles.map((t) => t.code), saved, filtered: false };
+  const query = str(b.query, 200);
+  const interests = str(b.interests, 600) ?? "Kochen und Rezepte, Reisen, praktische AI-Tipps, Interior, Sport";
+  try {
+    const response = await anthropic.messages.parse({
+      model: MODEL,
+      max_tokens: 2000,
+      output_config: { effort: "low", format: zodOutputFormat(FilterResult) },
+      system: "Du filterst Instagram-Suchergebnisse für jemanden, der Instagram nur gezielt nutzen will: Inhalte, die weiterbilden, Rezepte, Reiseideen, praktische Tipps. Aussortieren: Memes, Clickbait, Werbung, Gewinnspiele, Drama, Promi-Klatsch und alles, was nicht zur Suche passt. Im Zweifel behalten.",
+      messages: [{
+        role: "user",
+        content: `${query ? `Gesucht wird: ${query}\n` : `Keine Suche, Interessen: ${interests}\n`}Gib in "keep" die Codes der Beiträge zurück, die passen.\n\n${tiles.map((t) => `${t.code}: ${t.text || "(kein Text)"}`).join("\n")}`,
+      }],
+    });
+    if (response.stop_reason === "refusal" || !response.parsed_output) return { keep: tiles.map((t) => t.code), saved, filtered: false };
+    const valid = new Set(tiles.map((t) => t.code));
+    return { keep: response.parsed_output.keep.filter((c) => valid.has(c)), saved, filtered: true };
+  } catch (e) {
+    console.warn("filter failed", e);
+    return { keep: tiles.map((t) => t.code), saved, filtered: false };
   }
 }
 

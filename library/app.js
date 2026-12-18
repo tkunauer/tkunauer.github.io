@@ -275,9 +275,9 @@
 
     list.append(h('div', { class: 'section-title' }, 'Find something new'));
     list.append(h('div', { class: 'panel', style: 'margin-top:0' },
-      h('p', { style: 'margin:0 0 12px', text: 'Look for Instagram posts and reels about “' + q + '” without opening the feed. Save the good ones with the Share button.' }),
+      h('p', { style: 'margin:0 0 12px', text: 'Look for Instagram posts and reels about “' + q + '” – with Instagram Focus there’s no feed, off-topic results are dimmed and every post has a + to save it here.' }),
       h('div', { class: 'row' },
-        h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent('site:instagram.com ' + q) }, 'Instagram posts via Google'),
+        h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: 'https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q) }, 'Search on Instagram'),
         h('a', { class: 'btn secondary', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent(q) }, 'Whole web'))));
   }
 
@@ -695,6 +695,9 @@
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn', text: 'Copy setup code', onclick: async () => {
           try { await navigator.clipboard.writeText(code); toast('Copied'); } catch (e) { toast('Select the text and copy it'); }
         } }))),
+      h('div', { class: 'panel' }, h('h3', { text: 'Instagram Focus' }),
+        h('p', { class: 'hint', style: 'margin-top:0' }, 'Search Instagram in Safari without the feed and save posts here with one tap. Install it once with the ', h('a', { href: '../instagram-focus/', target: '_blank' }, 'Instagram Focus guide'), ', then connect it:'),
+        h('a', { class: 'btn', href: 'https://www.instagram.com/#igf-setup=' + encodeURIComponent(code), target: '_blank', rel: 'noopener' }, 'Connect Instagram Focus')),
       h('div', { class: 'panel' }, h('h3', { text: 'Save from the Share menu' }),
         h('p', { class: 'hint', style: 'margin-top:0' }, 'Build the “Save to our library” shortcut once using the ', h('a', { href: 'setup.html#shortcut', target: '_blank' }, 'shortcut guide'), '. You need these two values:'),
         h('label', { class: 'field', text: 'URL' }), h('input', { class: 'input', readonly: true, value: apiBase() + '/items' }),
