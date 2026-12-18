@@ -16,10 +16,13 @@
   function apiBase() { return (config && config.api || '').replace(/\/+$/, ''); }
   function coverUrl(path) {
     if (!path) return null;
+    if (String(path).startsWith('demo:') && window.LibraryDemo) return window.LibraryDemo.cover(path);
     try { return new URL(apiBase()).origin + '/storage/v1/object/public/covers/' + encodeURIComponent(path); } catch (e) { return null; }
   }
 
+  const isDemo = () => !!(config && config.demo && window.LibraryDemo);
   async function api(method, path, body) {
+    if (isDemo()) return window.LibraryDemo.api(method, path, body);
     const res = await fetch(apiBase() + path, {
       method,
       headers: { 'content-type': 'application/json', 'x-space-code': config.code },
@@ -216,6 +219,7 @@
     grid.append(addFolderTile(null));
     list.append(grid);
 
+    if (isDemo()) list.prepend(h('div', { class: 'demo-banner' }, h('span', { text: 'Demo with sample posts' }), h('button', { class: 'linkish', text: 'Leave', onclick: leaveDemo })));
     const fresh = items.filter(isNew).length;
     if (fresh) list.append(h('div', { class: 'panel claude' },
       h('p', { style: 'margin:0 0 10px' }, h('strong', { text: fresh + (fresh === 1 ? ' post isn’t' : ' posts aren’t') + ' analysed yet.' }),
@@ -437,6 +441,7 @@
     const media = h('div', { class: 'media' });
     const showPlayer = () => {
       media.textContent = '';
+      if (isDemo()) { media.append(h('div', { class: 'demo-video', text: 'In the real app, the Instagram video plays right here.' })); return; }
       media.append(h('iframe', { src: 'https://www.instagram.com/p/' + encodeURIComponent(i.ig_code) + '/embed/', allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: true, loading: 'lazy', title: 'Instagram post' }));
     };
     if (i.source === 'instagram' && i.ig_code) {
@@ -648,7 +653,22 @@
         h('label', { class: 'field', style: 'margin-top:0', text: 'Server address' }), apiIn,
         h('label', { class: 'field', text: 'Space code (your shared password)' }), codeIn,
         h('div', { style: 'margin-top:14px' }, b2)),
-      h('p', { class: 'hint' }, 'First time? Follow the ', h('a', { href: 'setup.html', target: '_blank' }, 'setup guide'), '.'));
+      h('p', { class: 'hint' }, 'First time? Follow the ', h('a', { href: 'setup.html', target: '_blank' }, 'setup guide'), '.'),
+      window.LibraryDemo && !onDone ? h('div', { class: 'panel claude' }, h('h3', { text: 'Just looking?' }),
+        h('p', { class: 'hint', style: 'margin-top:0', text: 'Try the app with sample posts – recipes, travel, AI tips. Nothing is saved online.' }),
+        h('button', { class: 'btn block', text: 'Try the demo', onclick: startDemo })) : null);
+  }
+
+  async function startDemo() {
+    window.LibraryDemo.reset();
+    config = { demo: true, api: 'demo', code: 'demo' };
+    store.set(CFG_KEY, config);
+    go('#/'); await refresh(); toast('Demo with sample posts');
+  }
+  function leaveDemo() {
+    window.LibraryDemo.reset();
+    localStorage.removeItem(CFG_KEY); localStorage.removeItem(CACHE_KEY);
+    config = null; folders = []; items = []; asks = []; closeSheets(); go('#/'); render();
   }
 
   function renderSetup() {
@@ -661,6 +681,12 @@
   }
 
   function openSettings() {
+    if (isDemo()) {
+      return sheet('Settings', h('div', null,
+        h('div', { class: 'panel' }, h('h3', { text: 'This is the demo' }),
+          h('p', { class: 'hint', style: 'margin-top:0', text: 'Sample posts only, stored just on this device. In the real app you’d see the invite code for your partner, the Share-menu shortcut values and the Instagram import here.' }),
+          h('button', { class: 'btn block', text: 'Leave the demo', onclick: leaveDemo }))));
+    }
     const code = encodeSetup(config);
     const s = sheet('Settings', h('div', null,
       h('div', { class: 'panel' }, h('h3', { text: 'Invite your partner' }),

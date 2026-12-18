@@ -195,3 +195,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; justif
 .askform { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; background: var(--bg); padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
 .askform .input { flex: 1; min-width: 0; resize: none; font-size: 16px; }
 .askform .btn { background: #c96442; }
+
+/* Demo mode */
+.demo-banner { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--warn-soft); border-radius: 12px; padding: 8px 12px; margin-top: 12px; font-size: 14px; font-weight: 600; }
+.linkish { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; padding: 6px; }
+.demo-video { min-height: 260px; display: grid; place-items: center; text-align: center; padding: 24px; background: #111; color: #eee; font-weight: 600; }

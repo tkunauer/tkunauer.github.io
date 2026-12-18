@@ -1,6 +1,6 @@
 // Keeps the app shell available offline. The library data itself is cached by the app.
-const CACHE = 'library-v3';
-const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/apple-touch-icon.png'];
+const CACHE = 'library-v4';
+const SHELL = ['./', 'index.html', 'demo.js', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
