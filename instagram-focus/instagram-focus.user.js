@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.9.0
+// @version      2.10.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -24,7 +24,7 @@
   /* ------------------------------------------------------------------ *
    * Settings & daily usage (stored in this browser only)
    * ------------------------------------------------------------------ */
-  const VERSION = '2.9.0'; // keep in sync with @version above
+  const VERSION = '2.10.0'; // keep in sync with @version above
   const KEY = 'igFocus.v1';
   const BONUS_SECONDS = 5 * 60;
   const DEFAULTS = {
@@ -293,24 +293,6 @@
     #igf-save.igf-done { background: #2f6f5e; }
     @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 20px; transform: none; } }
     .igf-tile { position: relative !important; isolation: isolate; } /* our buttons stay below Instagram's bottom bar */
-    .igf-add {
-      position: absolute; left: 6px; bottom: 6px; z-index: 5; width: 34px; height: 34px; border-radius: 999px; border: 0;
-      background: rgba(201,100,66,.95); color: #fff; font: 700 22px/34px -apple-system, sans-serif; text-align: center; padding: 0;
-      box-shadow: 0 1px 6px rgba(0,0,0,.35); cursor: pointer;
-    }
-    .igf-inline { position: absolute; inset: 0; z-index: 3; pointer-events: none; background: #000; overflow: hidden; }
-    .igf-inline video, .igf-inline img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .igf-inline .igf-pv-dots { position: absolute; left: 0; right: 0; top: 5px; display: flex; gap: 3px; padding: 0 6px; }
-    .igf-inline .igf-pv-dots span { flex: 1; height: 2px; border-radius: 2px; background: rgba(255,255,255,.4); }
-    .igf-inline .igf-pv-dots span.on { background: #fff; }
-    .igf-favmark {
-      position: absolute; left: 6px; top: 6px; z-index: 5; width: 24px; height: 24px; border-radius: 999px; pointer-events: none;
-      background: rgba(201,100,66,.95); color: #fff; font: 700 14px/24px -apple-system, sans-serif; text-align: center;
-    }
-    #igf-root .igf-chip.igf-pinned { font-weight: 700; }
-    #igf-root .igf-interest { margin-bottom: 14px; }
-    #igf-root .igf-interest-name { font-weight: 700; margin: 0 0 8px; }
-    .igf-add.igf-done { background: rgba(47,111,94,.95); font-size: 17px; }
     .igf-off { opacity: .14; filter: grayscale(1); transition: opacity .2s; }
     .igf-off:hover { opacity: .6; }
     #igf-filterbar {
@@ -665,20 +647,9 @@
       if (!code || code === currentPostCode()) return;
       if (!a.classList.contains('igf-tile')) {
         a.classList.add('igf-tile');
-        const add = el('button', { class: 'igf-add', type: 'button', 'aria-label': 'Save to library', text: '+' });
-        add.addEventListener('click', async (e) => {
-          e.preventDefault(); e.stopPropagation();
-          if (add.disabled) return; add.disabled = true;
-          const alt = img.getAttribute('alt') || '';
-          const ok = await saveToLibrary(code, a.getAttribute('href'), { fallback_text: alt || null, image_url: img.currentSrc || img.src || null });
-          add.disabled = false; if (ok) { add.classList.add('igf-done'); add.textContent = '✓'; }
-        }, true);
-        a.appendChild(add);
         if (!(code in verdicts) && isGridPage()) pending.set(code, img.getAttribute('alt') || '');
       }
       const v = verdicts[code];
-      const btn = a.querySelector('.igf-add');
-      if (v && v.saved && btn && !btn.classList.contains('igf-done')) { btn.classList.add('igf-done'); btn.textContent = '✓'; }
       if (v && v.fav && !a.querySelector('.igf-favmark')) a.appendChild(el('span', { class: 'igf-favmark', title: 'One of your creators', text: '★' }));
       const off = !!(v && !v.keep && !v.saved && s.filter !== false && !shownOff);
       if (a.classList.contains('igf-off') !== off) a.classList.toggle('igf-off', off);
@@ -742,7 +713,7 @@
   function onVideoTap(e) {
     if (classify(location.pathname).type !== 'allow' || document.getElementById('igf-root')) return;
     // Our own buttons and real links (profile names, hashtags) keep working.
-    if (e.target && e.target.closest && e.target.closest('#igf-save, #igf-pill, #igf-filterbar, .igf-add, a[href]')) return;
+    if (e.target && e.target.closest && e.target.closest('#igf-save, #igf-pill, #igf-filterbar, a[href]')) return;
     const v = videoAt(e.clientX, e.clientY);
     if (!v) return;
     e.preventDefault(); e.stopPropagation();
@@ -767,20 +738,57 @@
     if (!mediaCache.has(code)) mediaCache.set(code, fetchMedia(code).catch((e) => { throw e; }));
     return mediaCache.get(code);
   }
-  async function fetchMedia(code) {
-    const id = mediaId(code);
-    if (!id) throw new Error('bad code');
-    const r = await fetch('/api/v1/media/' + id + '/info/', { credentials: 'include', headers: { 'X-IG-App-ID': IG_APP_ID, 'X-Requested-With': 'XMLHttpRequest' } });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const j = await r.json();
-    const it = j && j.items && j.items[0];
-    if (!it) throw new Error('no item');
-    const first = (xs) => (xs && xs[0] && xs[0].url) || null;
-    const slides = (it.carousel_media && it.carousel_media.length ? it.carousel_media : [it])
-      .map((m) => ({ video: first(m.video_versions), image: first(m.image_versions2 && m.image_versions2.candidates) }))
-      .filter((x) => x.video || x.image);
-    return { slides, caption: (it.caption && it.caption.text) || '', user: (it.user && it.user.username) || '' };
+  // Instagram's web app sends its own app id; the iPhone (mobile) site uses a different one than the desktop site.
+  let appIdCache = null;
+  function igAppId() {
+    if (appIdCache) return appIdCache;
+    const html = document.documentElement.innerHTML;
+    const m = html.match(/"(?:appId|APP_ID|app_id)"\s*:\s*"(\d{12,20})"/) || html.match(/X-IG-App-ID["']?\s*[:,]\s*["'](\d{12,20})/i);
+    appIdCache = m ? m[1] : (/iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) ? '1217981644879628' : IG_APP_ID);
+    return appIdCache;
   }
+  const unesc = (u) => u.replace(/\\+\//g, '/').replace(/\\+u0026/g, '&').replace(/\\+u0025/g, '%').replace(/\\+u003[dD]/g, '=');
+  function slidesFromHtml(html) {
+    // Works for the embed page and for post pages: pick the video and the pictures out of the page data.
+    const flat = html.replace(/\\\\"/g, '"').replace(/\\"/g, '"');
+    const vid = flat.match(/"video_url"\s*:\s*"([^"]+)"/) || flat.match(/"video_versions"\s*:\s*\[\s*\{[^\]]*?"url"\s*:\s*"([^"]+)"/);
+    if (vid) return [{ video: unesc(vid[1]), image: null }];
+    const imgs = [];
+    const re = /"display_url"\s*:\s*"([^"]+)"/g; let m;
+    while ((m = re.exec(flat)) && imgs.length < 10) { const u = unesc(m[1]); if (!imgs.includes(u)) imgs.push(u); }
+    return imgs.map((u) => ({ video: null, image: u }));
+  }
+  async function fetchMedia(code) {
+    const reasons = [];
+    const id = mediaId(code);
+    if (id) {
+      try {
+        const r = await fetch('/api/v1/media/' + id + '/info/', { credentials: 'include', headers: { 'X-IG-App-ID': igAppId(), 'X-Requested-With': 'XMLHttpRequest' } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const j = await r.json();
+        const it = j && j.items && j.items[0];
+        if (!it) throw new Error('empty');
+        const first = (xs) => (xs && xs[0] && xs[0].url) || null;
+        const slides = (it.carousel_media && it.carousel_media.length ? it.carousel_media : [it])
+          .map((m) => ({ video: first(m.video_versions), image: first(m.image_versions2 && m.image_versions2.candidates) }))
+          .filter((x) => x.video || x.image);
+        if (slides.length) return { slides, caption: (it.caption && it.caption.text) || '', user: (it.user && it.user.username) || '' };
+        throw new Error('no media');
+      } catch (e) { reasons.push('api ' + e.message); }
+    }
+    // Fallback: Instagram's public embed page, then the post page itself.
+    for (const path of ['/p/' + code + '/embed/', '/p/' + code + '/']) {
+      try {
+        const r = await fetch(path, { credentials: 'include' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const slides = slidesFromHtml(await r.text());
+        if (slides.length) return { slides, caption: '', user: '' };
+        throw new Error('nothing found');
+      } catch (e) { reasons.push(path.includes('embed') ? 'embed ' + e.message : 'page ' + e.message); }
+    }
+    throw new Error(reasons.join(' · '));
+  }
+
   // Automatic previews: every visible result plays a short silent preview by itself.
   // Look-ups run one after another (about two per second), at most AUTO_MAX per search page,
   // and only for results on screen – so it stays calm for Instagram and for the phone.
@@ -851,7 +859,11 @@
       if (auto.busy || auto.used >= AUTO_MAX || Date.now() - auto.last < AUTO_GAP) continue;
       auto.busy = true; auto.used++; auto.last = Date.now();
       fetchMediaCached(code).then((data) => { if (a.isConnected && !auto.live.has(a)) playInline(a, data); })
-        .catch(() => { auto.live.set(a, () => {}); })
+        .catch((e) => {
+          auto.live.set(a, () => {});
+          auto.fails = (auto.fails || 0) + 1;
+          if (auto.fails === 3) toast('Previews aren’t loading: ' + String(e && e.message || e).slice(0, 120));
+        })
         .finally(() => { auto.busy = false; auto.last = Date.now(); });
     }
   }
