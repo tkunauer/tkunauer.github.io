@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.3.0
+// @version      2.4.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -296,6 +296,11 @@
       background: rgba(201,100,66,.95); color: #fff; font: 700 22px/34px -apple-system, sans-serif; text-align: center; padding: 0;
       box-shadow: 0 1px 6px rgba(0,0,0,.35); cursor: pointer;
     }
+    .igf-favmark {
+      position: absolute; left: 6px; top: 6px; z-index: 5; width: 24px; height: 24px; border-radius: 999px; pointer-events: none;
+      background: rgba(201,100,66,.95); color: #fff; font: 700 14px/24px -apple-system, sans-serif; text-align: center;
+    }
+    #igf-root .igf-chip.igf-pinned { font-weight: 700; }
     .igf-add.igf-done { background: rgba(47,111,94,.95); font-size: 17px; }
     .igf-off { opacity: .14; filter: grayscale(1); transition: opacity .2s; }
     .igf-off:hover { opacity: .6; }
@@ -367,7 +372,22 @@
     document.documentElement.classList.remove('igf-covered');
   }
 
+  // Your favourite creators and past searches, from the Library (refreshed at most every 10 minutes).
+  let tasteCache = null, tasteAt = 0, tasteLoading = false;
+  function loadTaste() {
+    if (!conn || tasteLoading || Date.now() - tasteAt < 10 * 60 * 1000) return;
+    tasteLoading = true;
+    libRequest('GET', '/taste').then((t) => {
+      tasteCache = t; tasteAt = Date.now();
+      const r = document.getElementById('igf-root');
+      if (r && r.dataset.screen === 'home' && !r.contains(document.activeElement)) renderHome();
+    }).catch(() => { tasteAt = Date.now(); }).finally(() => { tasteLoading = false; });
+  }
+
   function renderHome() {
+    loadTaste();
+    const favs = ((tasteCache && tasteCache.creators) || []).filter((c) => !c.hidden).slice(0, 16);
+    const oldSearches = ((tasteCache && tasteCache.searches) || []).filter((q) => !load().recent.includes(q)).slice(0, 8);
     const s = load();
     const r = root();
     r.dataset.screen = 'home';
@@ -378,7 +398,7 @@
     altLink.addEventListener('click', (e) => { e.preventDefault(); if (input.value.trim()) location.assign(googleUrl(input.value)); else input.focus(); });
 
     const used = Math.min(s.usedSeconds, limitSeconds(s));
-    const pct = Math.round((used / limitSeconds(s)) * 100);
+    const pct = hasLimit(s) ? Math.round((used / limitSeconds(s)) * 100) : 0;
 
     const savedHref = s.username ? '/' + s.username + '/saved/' : null;
 
@@ -400,6 +420,12 @@
       el('h2', { text: 'Quick searches' }),
       el('div', { class: 'igf-chips' }, s.quick.map(chip)),
 
+      favs.length ? el('h2', { text: 'Your creators' }) : null,
+      favs.length ? el('div', { class: 'igf-chips' }, favs.map((c) => el('a', { class: 'igf-chip' + (c.pinned ? ' igf-pinned' : ''), href: '/' + c.u + '/', text: (c.pinned ? '★ ' : '') + '@' + c.u }))) : null,
+
+      oldSearches.length ? el('h2', { text: 'You used to search for' }) : null,
+      oldSearches.length ? el('div', { class: 'igf-chips' }, oldSearches.map(chip)) : null,
+
       el('h2', { text: 'Our Library' }),
       el('div', { class: 'igf-card' }, [
         el('p', { class: 'igf-muted', style: 'margin-bottom:12px', text: conn
@@ -418,11 +444,11 @@
           : el('p', { class: 'igf-muted', text: 'Add your Instagram username in Settings below to get a one-tap link to your saved collections (Recipes, Travel, Design…).' }),
       ]),
 
-      el('h2', { text: 'Today' }),
-      el('div', { class: 'igf-card' }, [
+      hasLimit(s) ? el('h2', { text: 'Today' }) : null,
+      hasLimit(s) ? el('div', { class: 'igf-card' }, [
         el('p', { text: Math.floor(used / 60) + ' of ' + Math.round(limitSeconds(s) / 60) + ' minutes used' }),
         el('div', { class: 'igf-meter' }, [el('span', { style: 'width:' + pct + '%' })]),
-      ]),
+      ]) : null,
 
       settingsPanel(s),
 
@@ -626,6 +652,7 @@
       const v = verdicts[code];
       const btn = a.querySelector('.igf-add');
       if (v && v.saved && btn && !btn.classList.contains('igf-done')) { btn.classList.add('igf-done'); btn.textContent = '✓'; }
+      if (v && v.fav && !a.querySelector('.igf-favmark')) a.appendChild(el('span', { class: 'igf-favmark', title: 'One of your creators', text: '★' }));
       const off = !!(v && !v.keep && !v.saved && s.filter !== false && !shownOff);
       if (a.classList.contains('igf-off') !== off) a.classList.toggle('igf-off', off);
     });
@@ -642,7 +669,8 @@
     try {
       const r = await libRequest('POST', '/filter', { query: pageQuery(), interests: s.interests, tiles: batch.map(([code, text]) => ({ code, text })) });
       const keep = new Set(r.keep || []); const saved = new Set(r.saved || []);
-      batch.forEach(([c]) => { verdicts[c] = { keep: keep.has(c), saved: saved.has(c) }; if (saved.has(c)) savedCodes.add(c); });
+      const fav = new Set(r.fav || []);
+      batch.forEach(([c]) => { verdicts[c] = { keep: keep.has(c) || fav.has(c), saved: saved.has(c), fav: fav.has(c) }; if (saved.has(c)) savedCodes.add(c); });
     } catch (e) {
       batch.forEach(([c]) => { verdicts[c] = { keep: true, saved: false }; });
     }

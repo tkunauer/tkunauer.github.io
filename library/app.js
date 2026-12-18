@@ -40,6 +40,7 @@
   let folders = cached.folders || [];
   let items = cached.items || [];
   let asks = cached.asks || [];
+  let taste = cached.taste || null; // {creators, topics, searches, imported_at}
   let aiMode = cached.ai || 'claude-api'; // 'claude-api' = assistant in the app; 'claude-app' = via the Claude connector
   let pollTimer = null;
   let pollUntil = 0;
@@ -65,7 +66,9 @@
     try {
       const data = await api('GET', '/library');
       folders = data.folders; items = data.items; asks = data.asks || []; aiMode = data.ai || aiMode;
-      store.set(CACHE_KEY, { folders, items, asks, ai: aiMode });
+      const t = await api('GET', '/taste').catch(() => null);
+      if (t) taste = t;
+      store.set(CACHE_KEY, { folders, items, asks, ai: aiMode, taste });
       // Don't rebuild an open post (it would jump back to the top); only refresh the list behind it.
       if (route().kind === 'item' && document.querySelector('.sheet')) renderMain({ kind: 'home' });
       else render();
@@ -168,20 +171,21 @@
     const isInbox = r.kind === 'inbox';
     const folder = inFolder ? byId().get(r.id) : null;
 
-    const title = folder ? folder.name : isInbox ? 'Inbox' : 'Our Library';
+    const isTaste = r.kind === 'taste';
+    const title = folder ? folder.name : isInbox ? 'Inbox' : isTaste ? 'What we like' : 'Our Library';
     const parentHash = folder ? (folder.parent_id ? '#/folder/' + folder.parent_id : '#/') : '#/';
     const searchInput = h('input', { type: 'search', placeholder: 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
     searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
 
     const header = h('header', { class: 'topbar' },
       h('div', { class: 'topbar-row' },
-        (folder || isInbox) ? h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => go(parentHash) }, icon('back')) : null,
+        (folder || isInbox || isTaste) ? h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => go(parentHash) }, icon('back')) : null,
         h('div', { style: 'flex:1;min-width:0' },
           h('h1', { text: title }),
           folder && folder.parent_id ? h('div', { class: 'crumbs', text: pathLabel(folder.parent_id) }) : null),
         folder ? h('button', { class: 'icon-btn', 'aria-label': 'Folder options', onclick: () => folderMenu(folder) }, icon('more')) : null,
-        !folder && !isInbox && inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
-        !folder && !isInbox ? h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear')) : null),
+        !folder && !isInbox && !isTaste && inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
+        !folder && !isInbox && !isTaste ? h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear')) : null),
       h('div', { class: 'search' }, icon('search'), searchInput));
 
     const list = h('main', { id: 'list' });
@@ -191,6 +195,7 @@
       list.textContent = '';
       if (query.trim()) return renderSearch(list, query.trim());
       if (isInbox) return renderItems(list, items.filter((i) => !i.folder_id), 'Nothing waiting to be sorted.');
+      if (isTaste) return renderTaste(list);
       if (folder) return renderFolder(list, folder);
       renderHome(list);
     }
@@ -226,6 +231,7 @@
         inApp() ? ' The assistant sorts them, writes up recipes and adds the chef’s notes.' : ' Claude sorts them, writes up recipes and adds the chef’s notes – via the Claude app.'),
       inApp() ? analyseAllBtn() : askClaudeBtn('Analyse in Claude', ASK_ANALYSE)));
     if (inApp()) list.append(askBar());
+    list.append(tasteStrip());
 
     list.append(h('div', { class: 'section-title' }, 'Recently saved'));
     if (!items.length) {
@@ -279,6 +285,11 @@
       h('div', { class: 'row' },
         h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: 'https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q) }, 'Search on Instagram'),
         h('a', { class: 'btn secondary', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent(q) }, 'Whole web'))));
+    const favs = creatorsFor(q).slice(0, 8);
+    if (favs.length) {
+      list.append(h('div', { class: 'section-title' }, 'Your creators for this'));
+      list.append(h('div', { class: 'chips' }, favs.map(creatorChip)));
+    }
   }
 
   function renderItems(list, arr, emptyText, showPath) {
@@ -708,7 +719,7 @@
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn secondary', text: 'Copy connector link', onclick: async () => {
           try { await navigator.clipboard.writeText(apiBase() + '/mcp/' + encodeURIComponent(config.code)); toast('Copied'); } catch (e) { toast('Select the text and copy it'); }
         } }))),
-      importPanel(),
+      importPanel(false),
       h('details', { class: 'panel' }, h('summary', { text: 'Change connection' }), setupForm(() => s.close())),
       h('button', { class: 'btn danger block', style: 'margin-top:16px', text: 'Disconnect this device', onclick: () => {
         if (!confirm('Disconnect this device? Your library stays saved online.')) return;
@@ -841,24 +852,277 @@
     try { return decodeURIComponent(escape(s)); } catch (e) { return s; }
   }
 
-  function importPanel() {
+  /* ================================================================ *
+   * Taste: the creators and topics you like
+   * ================================================================ */
+  const igProfile = (u) => 'https://www.instagram.com/' + encodeURIComponent(u) + '/';
+  const visibleCreators = () => (taste && taste.creators || []).filter((c) => !c.hidden);
+  function creatorChip(c) {
+    return h('a', { class: 'chip' + (c.pinned ? ' pinned' : ''), href: igProfile(c.u), target: '_blank', rel: 'noopener' }, (c.pinned ? '★ ' : '') + '@' + c.u);
+  }
+  // Creators that fit a search: their area, or saved posts of theirs that match the words.
+  function creatorsFor(q) {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const fromItems = new Map();
+    items.filter((i) => i.author && matches(i, q)).forEach((i) => { const u = String(i.author).toLowerCase().replace(/^@/, ''); fromItems.set(u, (fromItems.get(u) || 0) + 1); });
+    const areaHit = (c) => c.area && words.some((w) => c.area.toLowerCase().includes(w));
+    const recipeQuery = items.some((i) => i.content_type === 'recipe' && matches(i, q)) || /rezept|recipe|kochen|cook/i.test(q);
+    return visibleCreators().filter((c) => fromItems.has(c.u) || areaHit(c) || (recipeQuery && /recipe|rezept|kochen|cook|food/i.test(c.area || '')))
+      .sort((a, b) => (fromItems.get(b.u) || 0) - (fromItems.get(a.u) || 0) || b.score - a.score);
+  }
+  function tasteStrip() {
+    const top = visibleCreators().slice(0, 10);
+    const wrap = h('div', { class: 'taste-strip' });
+    wrap.append(h('div', { class: 'section-title row-title' }, h('span', { text: 'Your creators' }), h('a', { href: '#/taste', class: 'linkish', text: top.length ? 'See all' : 'Set up' })));
+    if (top.length) wrap.append(h('div', { class: 'chips scroll' }, top.map(creatorChip)));
+    else wrap.append(h('p', { class: 'hint', style: 'margin:0' }, 'Import your old Instagram account and the app learns which creators and topics you like. ', h('a', { href: '#/taste', text: 'How it works' })));
+    return wrap;
+  }
+  function reasons(c) {
+    const r = [];
+    if (c.saved) r.push(c.saved + ' saved');
+    if (c.library) r.push(c.library + ' in library');
+    if (c.commented) r.push(c.commented + (c.commented === 1 ? ' comment' : ' comments'));
+    if (c.liked) r.push(c.liked + (c.liked === 1 ? ' like' : ' likes'));
+    if (c.searched) r.push('searched');
+    if (c.following) r.push('followed');
+    return r.join(' · ');
+  }
+  async function setPref(c, change) {
+    try {
+      await api('POST', '/taste/creator', Object.assign({ u: c.u }, change));
+      Object.assign(c, change); if (change.pinned) c.hidden = false; if (change.hidden) c.pinned = false;
+      renderMain(route());
+    } catch (e) { toast(e.message); }
+  }
+  function renderTaste(list) {
+    const all = taste && taste.creators || [];
+    list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Built from your old Instagram account (saved posts, likes, comments, who you followed, searches) and from everything you save here. Instagram Focus never dims posts by these creators, and the assistant uses this list for recommendations.'));
+    if (!all.length) {
+      list.append(importPanel(true));
+      return;
+    }
+    const pinnedOrTop = all.filter((c) => !c.hidden);
+    const byArea = new Map();
+    pinnedOrTop.slice(0, 150).forEach((c) => { const a = c.area || 'Other'; if (!byArea.has(a)) byArea.set(a, []); byArea.get(a).push(c); });
+    const areas = [...byArea.entries()].sort((a, b) => (a[0] === 'Other') - (b[0] === 'Other') || b[1].length - a[1].length);
+    areas.forEach(([area, cs]) => {
+      list.append(h('div', { class: 'section-title' }, area));
+      const box = h('div', { class: 'creator-list' });
+      cs.slice(0, 15).forEach((c) => box.append(h('div', { class: 'creator' },
+        h('a', { class: 'who', href: igProfile(c.u), target: '_blank', rel: 'noopener' },
+          h('strong', { text: (c.pinned ? '★ ' : '') + '@' + c.u }), h('span', { class: 'why', text: reasons(c) })),
+        h('button', { class: 'icon-btn small', 'aria-label': c.pinned ? 'Unpin ' + c.u : 'Pin ' + c.u, title: c.pinned ? 'Unpin' : 'Pin as favourite', onclick: () => setPref(c, { pinned: !c.pinned }) }, c.pinned ? '★' : '☆'),
+        h('button', { class: 'icon-btn small', 'aria-label': 'Hide ' + c.u, title: 'Not interested', onclick: () => setPref(c, { hidden: true }) }, '✕'))));
+      list.append(box);
+    });
+    const t = taste.topics || [];
+    if (t.length) {
+      list.append(h('div', { class: 'section-title' }, 'Topics'));
+      list.append(h('div', { class: 'chips' }, t.slice(0, 40).map((x) => h('span', { class: 'chip plain', text: x.name }))));
+    }
+    const sr = taste.searches || [];
+    if (sr.length) {
+      list.append(h('div', { class: 'section-title' }, 'You used to search for'));
+      list.append(h('div', { class: 'chips' }, sr.slice(0, 30).map((q) => h('a', { class: 'chip', target: '_blank', rel: 'noopener', href: 'https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q), text: q }))));
+    }
+    const hidden = all.filter((c) => c.hidden);
+    if (hidden.length) list.append(h('details', { class: 'panel' }, h('summary', { text: hidden.length + ' hidden' }),
+      h('div', { class: 'chips' }, hidden.map((c) => h('button', { class: 'chip', onclick: () => setPref(c, { hidden: false }) }, '↺ @' + c.u)))));
+    list.append(importPanel(false));
+  }
+
+  /* ---------------- Reading the Instagram download ---------------- */
+  // A small ZIP reader, so you can pick the downloaded .zip as it is. Only the JSON files we need are unpacked.
+  async function readZip(file, want) {
+    const tailLen = Math.min(file.size, 65557);
+    const tailStart = file.size - tailLen;
+    const tail = new DataView(await file.slice(tailStart).arrayBuffer());
+    let eocd = -1;
+    for (let i = tail.byteLength - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('This isn’t a ZIP file.');
+    let count = tail.getUint16(eocd + 10, true), cdSize = tail.getUint32(eocd + 12, true), cdOff = tail.getUint32(eocd + 16, true);
+    const loc = eocd - 20;
+    if ((cdOff === 0xffffffff || count === 0xffff) && loc >= 0 && tail.getUint32(loc, true) === 0x07064b50) {
+      const off = Number(tail.getBigUint64(loc + 8, true));
+      const z = new DataView(await file.slice(off, off + 56).arrayBuffer());
+      count = Number(z.getBigUint64(32, true)); cdSize = Number(z.getBigUint64(40, true)); cdOff = Number(z.getBigUint64(48, true));
+    }
+    const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+    const dec = new TextDecoder();
+    const wanted = [];
+    let p = 0;
+    for (let n = 0; n < count && p + 46 <= cd.byteLength; n++) {
+      if (cd.getUint32(p, true) !== 0x02014b50) break;
+      const method = cd.getUint16(p + 10, true);
+      let csize = cd.getUint32(p + 20, true), usize = cd.getUint32(p + 24, true), lho = cd.getUint32(p + 42, true);
+      const nlen = cd.getUint16(p + 28, true), elen = cd.getUint16(p + 30, true), clen = cd.getUint16(p + 32, true);
+      const name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nlen));
+      if (csize === 0xffffffff || usize === 0xffffffff || lho === 0xffffffff) {
+        for (let e = p + 46 + nlen, end = e + elen; e + 4 <= end;) {
+          const id = cd.getUint16(e, true), sz = cd.getUint16(e + 2, true);
+          if (id === 1) {
+            let q = e + 4;
+            if (usize === 0xffffffff) { usize = Number(cd.getBigUint64(q, true)); q += 8; }
+            if (csize === 0xffffffff) { csize = Number(cd.getBigUint64(q, true)); q += 8; }
+            if (lho === 0xffffffff) lho = Number(cd.getBigUint64(q, true));
+          }
+          e += 4 + sz;
+        }
+      }
+      p += 46 + nlen + elen + clen;
+      if (want(name)) wanted.push({ name, method, csize, lho });
+    }
+    const out = [];
+    for (const f of wanted) {
+      const lh = new DataView(await file.slice(f.lho, f.lho + 30).arrayBuffer());
+      const start = f.lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+      const blob = file.slice(start, start + f.csize);
+      if (f.method === 0) out.push({ name: f.name, text: await blob.text() });
+      else if (f.method === 8) out.push({ name: f.name, text: await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text() });
+    }
+    return out;
+  }
+  const USEFUL = /(saved_collections|saved_posts|liked_posts|likes|liked|comments|following|searches|your_topics|recommended_topics)[^/]*\.json$/i;
+  const SKIP = /(^|\/)(messages|inbox|media|followers_\d|pending|recently_unfollowed|blocked|restricted|removed_suggestions)/i;
+  async function readExportFiles(fileList) {
+    const out = [];
+    for (const f of fileList) {
+      if (/\.zip$/i.test(f.name) || f.type === 'application/zip') {
+        const parts = await readZip(f, (n) => USEFUL.test(n) && !SKIP.test(n));
+        parts.forEach((x) => out.push(x));
+      } else out.push({ name: f.name, text: await f.text() });
+    }
+    return out.map((x) => { try { return { name: x.name, data: JSON.parse(x.text) }; } catch (e) { return null; } }).filter(Boolean);
+  }
+
+  // Every Instagram download names its parts a little differently, so we look at the file
+  // name for the kind of signal and search each record for a username.
+  const USERNAME = /^[a-z0-9._]{1,30}$/;
+  const NOT_USERS = new Set(['p', 'reel', 'reels', 'tv', 'explore', 'stories', 'accounts', 'direct', 'about', 'legal', '_u', 'www', 'instagram']);
+  function kindOf(name) {
+    const n = name.toLowerCase();
+    if (/saved_(collections|posts)/.test(n)) return 'saved';
+    if (/your_topics|recommended_topics/.test(n)) return 'topics';
+    if (/word_or_phrase|keyword|tag_searches|hashtag_searches/.test(n)) return 'keywords';
+    if (/account_searches|profile_searches|user_searches/.test(n)) return 'searched';
+    if (/following/.test(n) && !/hashtag/.test(n)) return 'following';
+    if (/comment/.test(n) && !/liked_comments/.test(n)) return 'commented';
+    if (/like/.test(n) && !/liked_comments/.test(n)) return 'liked';
+    return null;
+  }
+  function recordsOf(data) {
+    if (Array.isArray(data)) return data;
+    if (data && typeof data === 'object') {
+      const arrays = Object.values(data).filter(Array.isArray);
+      if (arrays.length) return [].concat(...arrays);
+    }
+    return [];
+  }
+  function deepValues(node, fn, depth) {
+    if (depth > 8 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) return node.forEach((x) => deepValues(x, fn, depth + 1));
+    fn(node);
+    for (const k in node) if (node[k] && typeof node[k] === 'object') deepValues(node[k], fn, depth + 1);
+  }
+  const userOf = (v) => { const u = String(v || '').trim().toLowerCase().replace(/^@/, ''); return USERNAME.test(u) && !NOT_USERS.has(u) ? u : null; };
+  const profileFromHref = (href) => { const m = String(href || '').match(/instagram\.com\/(?:_u\/)?([\w.]+)\/?(?:[?#].*)?$/i); return m ? userOf(m[1]) : null; };
+  const OWNER_LABELS = /^(media owner|owner|username|user name|benutzername|author|autor|account|nombre de usuario)$/i;
+  function recordInfo(rec) {
+    const users = []; const texts = []; let ts = 0;
+    if (typeof rec.title === 'string' && rec.title) users.push(userOf(fixMojibake(rec.title)));
+    deepValues(rec, (o) => {
+      if (typeof o.timestamp === 'number') ts = Math.max(ts, o.timestamp);
+      if (o.href) users.push(profileFromHref(o.href));
+      const label = o.label || o.title;
+      if (typeof o.value === 'string') {
+        if (!/^https?:/i.test(o.value)) texts.push(fixMojibake(o.value));
+        if (typeof label === 'string' && OWNER_LABELS.test(label)) users.push(userOf(o.value));
+      }
+      if (o.string_map_data) for (const k in o.string_map_data) {
+        const v = o.string_map_data[k] || {};
+        if (typeof v.timestamp === 'number') ts = Math.max(ts, v.timestamp);
+        if (OWNER_LABELS.test(k) && v.value) users.push(userOf(v.value));
+        if (typeof v.value === 'string' && !/^https?:/i.test(v.value)) texts.push(fixMojibake(v.value));
+      }
+    }, 0);
+    if (ts > 1e12) ts = Math.round(ts / 1000);
+    return { user: users.find(Boolean) || null, texts, ts };
+  }
+  function buildTaste(files) {
+    const creators = new Map(); const topics = new Set(); const searches = [];
+    const bump = (u, kind, ts, col) => {
+      if (!u) return;
+      let c = creators.get(u);
+      if (!c) creators.set(u, c = { u, saved: 0, liked: 0, commented: 0, searched: 0, following: 0, last: 0, cols: {} });
+      c[kind] = kind === 'following' ? 1 : c[kind] + 1;
+      if (ts > c.last) c.last = ts;
+      if (col) c.cols[col] = (c.cols[col] || 0) + 1;
+    };
+    const counts = { saved: 0, liked: 0, commented: 0, following: 0, searched: 0, keywords: 0, topics: 0 };
+    for (const f of files) {
+      const kind = kindOf(f.name);
+      if (!kind) continue;
+      let collection = null;
+      const isCollections = /saved_collections/i.test(f.name);
+      for (const rec of recordsOf(f.data)) {
+        if (!rec || typeof rec !== 'object') continue;
+        const info = recordInfo(rec);
+        if (kind === 'topics') { info.texts.filter((t) => t && t.length < 80).forEach((t) => topics.add(t)); counts.topics++; continue; }
+        if (kind === 'keywords') { const q = info.texts.find((t) => t && t.length < 120 && !/^\d+$/.test(t)); if (q) { searches.push({ q, ts: info.ts }); counts.keywords++; } continue; }
+        if (isCollections) {
+          // A collection header has a name but no post link; the posts after it belong to it.
+          const sm = rec.string_map_data || {};
+          const nameEntry = sm.Name || sm.name || sm.Collection || sm.Sammlung;
+          const hasPost = JSON.stringify(rec).match(/instagram\.com\\?\/(?:[\w.]+\\?\/)?(p|reel|reels|tv)\\?\//i);
+          if (!hasPost) { const t = nameEntry && nameEntry.value || rec.title; if (t) collection = fixMojibake(String(t)); continue; }
+          const u = (nameEntry && userOf(nameEntry.value)) || info.user;
+          bump(u, 'saved', info.ts, collection); counts.saved++;
+          continue;
+        }
+        if (info.user) { bump(info.user, kind, info.ts, null); counts[kind]++; }
+      }
+    }
+    searches.sort((a, b) => b.ts - a.ts);
+    const list = [...creators.values()].map((c) => Object.assign(c, { last: c.last || null }));
+    return { creators: list, topics: [...topics], searches: [...new Set(searches.map((s) => s.q))], counts };
+  }
+
+  function importPanel(open) {
     const status = h('p', { class: 'hint', style: 'margin:10px 0 0' });
-    const file = h('input', { type: 'file', accept: '.json,application/json', multiple: true, class: 'input' });
+    const file = h('input', { type: 'file', accept: '.zip,.json,application/zip,application/json', multiple: true, class: 'input' });
+    const alsoSaved = h('input', { type: 'checkbox', checked: '' });
     const run = async () => {
       if (!file.files.length) return toast('Choose the file first');
-      let entries = [];
+      let files;
       try {
-        for (const f of file.files) entries = entries.concat(parseInstagramExport(JSON.parse(await f.text()), f.name));
-      } catch (e) { return toast('That file isn’t valid JSON. Choose “JSON” when you request the download.'); }
-      if (!entries.length) return toast('No Instagram posts found in that file');
-      let imported = 0, skipped = 0;
+        status.textContent = 'Reading the download…';
+        files = await readExportFiles(file.files);
+      } catch (e) { status.textContent = ''; return toast('Couldn’t read that file: ' + e.message); }
+      if (!files.length) { status.textContent = ''; return toast('No Instagram JSON found. Choose “JSON” when you request the download.'); }
       try {
+        const t = buildTaste(files);
+        const c = t.counts;
+        if (t.creators.length || t.topics.length || t.searches.length) {
+          status.textContent = 'Learning what you like…';
+          await api('POST', '/taste/import', { creators: t.creators, topics: t.topics, searches: t.searches });
+        }
+        let entries = [];
+        if (alsoSaved.checked) files.filter((f) => /saved_(collections|posts)/i.test(f.name)).forEach((f) => { entries = entries.concat(parseInstagramExport(f.data, f.name)); });
+        // When both files are there, keep the version with collections.
+        const seen = new Set(); entries = entries.filter((e) => { const k = e.url.replace(/[?#].*$/, ''); if (seen.has(k)) return false; seen.add(k); return true; });
+        const n = (k, one, many) => k ? k + ' ' + (k === 1 ? one : many) : null;
+        const learned = n(t.creators.length, 'creator', 'creators') + ' (' + [n(c.saved, 'saved post', 'saved posts'), n(c.liked, 'like', 'likes'), n(c.commented, 'comment', 'comments'), c.following && c.following + ' followed', n(c.searched, 'profile search', 'profile searches')].filter(Boolean).join(', ') + ')' + (t.topics.length ? ', ' + n(t.topics.length, 'topic', 'topics') : '') + (t.searches.length ? ', ' + n(t.searches.length, 'search', 'searches') : '');
+        status.textContent = 'Learned: ' + learned + '.';
+        const finish = async (msg) => { await refresh(); if (route().kind === 'taste') render(); status.textContent = msg; toast('Done – learned ' + t.creators.length + ' creators'); };
+        if (!entries.length) return finish('Done. Learned ' + learned + '.');
+        let imported = 0, skipped = 0;
         for (let n = 0; n < entries.length; n += 200) {
-          status.textContent = 'Importing ' + Math.min(n + 200, entries.length) + ' / ' + entries.length + '…';
+          status.textContent = 'Learned: ' + learned + '. Adding saved posts ' + Math.min(n + 200, entries.length) + ' / ' + entries.length + '…';
           const r = await api('POST', '/import', { entries: entries.slice(n, n + 200) });
           imported += r.imported; skipped += r.skipped;
         }
-        status.textContent = imported + ' imported, ' + skipped + ' already there. Fetching pictures and captions…';
+        status.textContent = imported + ' saved posts added, ' + skipped + ' already there. Fetching pictures and captions…';
         await refresh();
         for (let guard = 0; guard < 400; guard++) {
           const r = await api('POST', '/queue/scrape');
@@ -867,13 +1131,17 @@
           if (guard % 4 === 3) refresh();
         }
         if (inApp()) await analyseLoop((left) => { status.textContent = 'Analysing… ' + left + ' left. You can keep the app open or come back later.'; });
-        status.textContent = inApp() ? 'Done. Everything is sorted.' : 'Done. Now tap “Analyse in Claude” on the home screen.';
-        refresh();
+        await finish(inApp() ? 'Done. Learned ' + learned + ', and your saved posts are sorted.' : 'Done. Learned ' + learned + '. Now tap “Analyse in Claude” on the home screen.');
       } catch (e) { status.textContent = 'Stopped: ' + e.message + ' – you can run the import again, nothing gets doubled.'; }
     };
-    return h('details', { class: 'panel' }, h('summary', { text: 'Import from Instagram' }),
-      h('p', { class: 'hint' }, 'Instagram → Settings → Accounts Center → Your information and permissions → Download your information → Some of your information → “Saved” → Format JSON. Then choose ', h('b', { text: 'saved_collections.json' }), ' (keeps your collections as folders) and optionally saved_posts.json.'),
-      file, h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn', text: 'Import', onclick: run })), status);
+    const body = [
+      h('p', { class: 'hint' }, 'On your old account: Instagram → Settings → Accounts Center → Your information and permissions → Export your information → Create export → Export to device. Under “Customise information” pick ',
+        h('b', { text: 'Saved, Likes, Comments, Followers and following, Recent searches' }), ' and, if offered, ', h('b', { text: 'Your topics' }), '. Format ', h('b', { text: 'JSON' }), ', date range ', h('b', { text: 'All time' }), '. Instagram emails you when it’s ready (minutes to a day). Then choose the downloaded ', h('b', { text: '.zip' }), ' here – no need to unpack it.'),
+      file,
+      h('label', { class: 'check' }, alsoSaved, ' Also add my saved posts to the library'),
+      h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn', text: 'Import', onclick: run })), status];
+    if (open) return h('div', { class: 'panel' }, h('h3', { text: 'Import from your old account' }), ...body);
+    return h('details', { class: 'panel' }, h('summary', { text: 'Import from Instagram' }), ...body);
   }
 
   /* ================================================================ *

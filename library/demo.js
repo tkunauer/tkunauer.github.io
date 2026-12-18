@@ -156,6 +156,16 @@
       '\n\n_Demo: In der echten App formuliert der Assistent eine richtige Antwort, mit Küchenchef-Tipps._' };
   }
 
+  function DEMO_TASTE() {
+    const c = (u, area, saved, liked, commented) => ({ u, area, score: saved * 4 + liked * 1.5 + commented * 3, saved, liked, commented, searched: 0, following: true, library: 0, pinned: false, hidden: false });
+    return {
+      creators: [c('notorious_foodie', 'Recipes', 14, 40, 2), c('gnocchi.nonna', 'Recipes', 9, 22, 0), c('wien.isst', 'Travel & Places', 6, 18, 1),
+        c('asado.argentino', 'Recipes', 5, 12, 0), c('ai.daily.tips', 'AI', 4, 9, 0), c('altbau.living', 'Home & Interior', 3, 15, 0),
+        c('koralpe.trails', 'Cycling & Hiking', 2, 6, 0), c('ba.eats', 'Travel & Places', 4, 3, 1)].sort((a, b) => b.score - a.score),
+      topics: [{ name: 'Recipes', weight: 300 }, { name: 'Travel & Places', weight: 80 }, { name: 'Cooking' }, { name: 'Pasta' }, { name: 'Vienna' }],
+      searches: ['karotten tomaten', 'parrilla buenos aires', 'one pot pasta'], imported_at: null,
+    };
+  }
   async function api(method, path, body) {
     load(); body = body || {};
     await wait(150);
@@ -174,6 +184,13 @@
     }
     if (method === 'POST' && path === '/queue/scrape') return { done: 0, remaining: 0 };
     if (method === 'POST' && path === '/import') throw new Error('Import isn’t available in the demo.');
+    if (method === 'GET' && path === '/taste') return clone(db.taste || (db.taste = DEMO_TASTE()));
+    if (method === 'POST' && path === '/taste/import') throw new Error('Import isn’t available in the demo.');
+    if (method === 'POST' && path === '/taste/creator') {
+      const t = db.taste || (db.taste = DEMO_TASTE()); const c = t.creators.find((x) => x.u === body.u);
+      if (c) { Object.assign(c, body); if (body.pinned) c.hidden = false; if (body.hidden) c.pinned = false; }
+      t.creators.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.score - a.score); save(); return { ok: true };
+    }
     if (parts[0] === 'items') {
       if (method === 'POST' && parts.length === 1) {
         const m = String((body.url || '') + ' ' + (body.text || '')).match(/https?:\/\/\S+/);

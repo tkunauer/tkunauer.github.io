@@ -200,3 +200,21 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; justif
 .demo-banner { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--warn-soft); border-radius: 12px; padding: 8px 12px; margin-top: 12px; font-size: 14px; font-weight: 600; }
 .linkish { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; padding: 6px; }
 .demo-video { min-height: 260px; display: grid; place-items: center; text-align: center; padding: 24px; background: #111; color: #eee; font-weight: 600; }
+
+/* Taste: your creators */
+a.chip { color: inherit; text-decoration: none; display: inline-block; }
+.chip.pinned { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.chip.plain { cursor: default; }
+.chips.scroll { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 0 16px 4px; scrollbar-width: none; }
+.chips.scroll::-webkit-scrollbar { display: none; }
+.chips.scroll .chip { flex: none; }
+.row-title { display: flex; align-items: baseline; justify-content: space-between; }
+.row-title .linkish { font-size: 13px; text-transform: none; letter-spacing: 0; text-decoration: none; }
+.creator-list { background: var(--surface); border-radius: 14px; overflow: hidden; }
+.creator { display: flex; align-items: center; gap: 4px; padding: 8px 6px 8px 14px; border-top: 1px solid var(--line); }
+.creator:first-child { border-top: 0; }
+.creator .who { flex: 1; min-width: 0; color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: 2px; }
+.creator .who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.creator .why { font-size: 12px; color: var(--muted); }
+.icon-btn.small { width: 36px; height: 36px; font-size: 16px; color: var(--muted); }
+label.check { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; }

@@ -54,10 +54,22 @@ create table if not exists public.asks (
   created_at timestamptz not null default now()
 );
 
+-- What you like: creators and topics from your old Instagram account (import) plus your own pins.
+create table if not exists public.taste (
+  id          text primary key default 'main',
+  creators    jsonb not null default '[]',   -- [{u, saved, liked, commented, searched, following, last, cols:{collection:count}}]
+  topics      jsonb not null default '[]',   -- topics Instagram had inferred, e.g. "Cooking"
+  searches    jsonb not null default '[]',   -- your past keyword searches, newest first
+  prefs       jsonb not null default '{}',   -- {pinned:[username], hidden:[username]}
+  imported_at timestamptz,
+  updated_at  timestamptz not null default now()
+);
+
 -- Lock the tables: only the server function (service role) may read or write.
 alter table public.folders enable row level security;
 alter table public.items   enable row level security;
 alter table public.asks    enable row level security;
+alter table public.taste   enable row level security;
 
 -- Public bucket for cover images (file names are random and unguessable).
 insert into storage.buckets (id, name, public)

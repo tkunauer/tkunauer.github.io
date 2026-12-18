@@ -92,6 +92,9 @@ Deno.serve(async (req) => {
     if (req.method === "POST" && path === "/ask") return json(await ask(body));
     if (req.method === "POST" && path === "/filter") return json(await filterTiles(body));
     if (req.method === "DELETE" && parts[0] === "asks" && parts[1]) return json(await deleteAsk(parts[1]));
+    if (req.method === "GET" && path === "/taste") return json(await getTaste());
+    if (req.method === "POST" && path === "/taste/import") return json(await importTaste(body));
+    if (req.method === "POST" && path === "/taste/creator") return json(await setCreatorPref(body));
 
     if (parts[0] === "items") {
       if (req.method === "POST" && parts.length === 1) return json(await createItem(body), 201);
@@ -705,6 +708,7 @@ async function ask(b: { question?: string; item_id?: string }) {
   }
   const sources = [...(focus ? [focus] : []), ...hits].slice(0, 8);
   const context = sources.map((i, n) => `[${n + 1}] ${condensed(i, folders, i === focus ? 4000 : 1200)}`).join("\n\n");
+  const taste = tasteSummary(await getTaste().catch(() => null));
   try {
     const response = await anthropic.messages.create({
       model: MODEL,
@@ -713,7 +717,7 @@ async function ask(b: { question?: string; item_id?: string }) {
       output_config: { effort: "low" },
       messages: [{
         role: "user",
-        content: `Heute ist der ${today()}.\n${focus ? `Die Frage bezieht sich auf Eintrag [1].\n` : ""}\nEinträge aus der Library:\n${context || "(Die Library ist noch leer.)"}\n\nOrdner der Library:\n${folderList(folders)}\n\nFrage: ${question}`,
+        content: `Heute ist der ${today()}.\n${focus ? `Die Frage bezieht sich auf Eintrag [1].\n` : ""}\nEinträge aus der Library:\n${context || "(Die Library ist noch leer.)"}\n\nOrdner der Library:\n${folderList(folders)}\n${taste ? `\nWas die beiden mögen (aus ihrem Instagram-Verlauf; nutze es für Empfehlungen und neue Inspiration, nenne passende Creator mit @):\n${taste}\n` : ""}\nFrage: ${question}`,
       }],
     });
     if (response.stop_reason === "refusal") throw new Error("The assistant declined to answer this question.");
@@ -742,11 +746,21 @@ async function filterTiles(b: { query?: string; interests?: string; tiles?: { co
     .map((t) => ({ code: String(t.code ?? "").replace(/[^\w-]/g, "").slice(0, 40), text: String(t.text ?? "").replace(/\s+/g, " ").slice(0, 400) }))
     .filter((t) => t.code).slice(0, 40);
   if (!tiles.length) return { keep: [], saved: [] };
-  const { data: known } = await db.from("items").select("ig_code").in("ig_code", tiles.map((t) => t.code));
+  const [{ data: known }, taste] = await Promise.all([
+    db.from("items").select("ig_code").in("ig_code", tiles.map((t) => t.code)),
+    getTaste().catch(() => null),
+  ]);
   const saved = (known ?? []).map((k) => k.ig_code);
-  if (!anthropic) return { keep: tiles.map((t) => t.code), saved, filtered: false };
+  // Posts by your favourite creators always stay. Instagram's image text usually reads "Photo by <name> …".
+  const favNames = (taste?.creators ?? []).filter((c) => !c.hidden && (c.pinned || c.score >= 6)).slice(0, 200).map((c) => c.u.toLowerCase());
+  const fav = tiles.filter((t) => {
+    const low = t.text.toLowerCase();
+    return favNames.some((u) => new RegExp(`(^|[^\\w.])@?${u.replace(/\./g, "\\.")}(?![\\w]|\\.[\\w])`).test(low));
+  }).map((t) => t.code);
+  if (!anthropic) return { keep: tiles.map((t) => t.code), saved, fav, filtered: false };
   const query = str(b.query, 200);
-  const interests = str(b.interests, 600) ?? "Kochen und Rezepte, Reisen, praktische AI-Tipps, Interior, Sport";
+  const learned = taste?.topics.length ? taste.topics.slice(0, 12).map((t) => t.name).join(", ") : "";
+  const interests = [str(b.interests, 600), learned].filter(Boolean).join("; ") || "Kochen und Rezepte, Reisen, praktische AI-Tipps, Interior, Sport";
   try {
     const response = await anthropic.messages.parse({
       model: MODEL,
@@ -758,13 +772,148 @@ async function filterTiles(b: { query?: string; interests?: string; tiles?: { co
         content: `${query ? `Gesucht wird: ${query}\n` : `Keine Suche, Interessen: ${interests}\n`}Gib in "keep" die Codes der Beiträge zurück, die passen.\n\n${tiles.map((t) => `${t.code}: ${t.text || "(kein Text)"}`).join("\n")}`,
       }],
     });
-    if (response.stop_reason === "refusal" || !response.parsed_output) return { keep: tiles.map((t) => t.code), saved, filtered: false };
+    if (response.stop_reason === "refusal" || !response.parsed_output) return { keep: tiles.map((t) => t.code), saved, fav, filtered: false };
     const valid = new Set(tiles.map((t) => t.code));
-    return { keep: response.parsed_output.keep.filter((c) => valid.has(c)), saved, filtered: true };
+    const keep = new Set(response.parsed_output.keep.filter((c) => valid.has(c)));
+    fav.forEach((c) => keep.add(c));
+    return { keep: [...keep], saved, fav, filtered: true };
   } catch (e) {
     console.warn("filter failed", e);
-    return { keep: tiles.map((t) => t.code), saved, filtered: false };
+    return { keep: tiles.map((t) => t.code), saved, fav, filtered: false };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Taste: which creators and topics you like
+// ---------------------------------------------------------------------------
+type Signal = { u: string; saved: number; liked: number; commented: number; searched: number; following: number; last: number | null; cols: Record<string, number> };
+type TasteRow = { creators: Signal[]; topics: string[]; searches: string[]; prefs: { pinned?: string[]; hidden?: string[] }; imported_at: string | null };
+const USER_RE = /^[a-z0-9._]{1,30}$/;
+const num = (v: unknown, max = 100000) => (typeof v === "number" && isFinite(v) && v > 0 ? Math.min(Math.round(v), max) : 0);
+
+// Points per signal. Saving and commenting say more than a quick like.
+const WEIGHTS = { saved: 4, library: 4, commented: 3, searched: 2, liked: 1.5, following: 1 };
+
+async function tasteRow(): Promise<TasteRow> {
+  const { data } = await db.from("taste").select("*").eq("id", "main").maybeSingle();
+  return {
+    creators: arr(data?.creators) as Signal[], topics: strs(data?.topics, 200), searches: strs(data?.searches, 200),
+    prefs: (data?.prefs ?? {}) as TasteRow["prefs"], imported_at: data?.imported_at ?? null,
+  };
+}
+
+async function getTaste() {
+  const [row, { data: libItems }, folders] = await Promise.all([
+    tasteRow(), db.from("items").select("author, folder_id, created_at").not("author", "is", null), allFolders(),
+  ]);
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const rootName = (id: string | null) => {
+    let f = id ? byId.get(id) : undefined, guard = 0;
+    while (f?.parent_id && guard++ < 20) f = byId.get(f.parent_id);
+    return f?.name ?? null;
+  };
+  const pinned = new Set(row.prefs.pinned ?? []), hidden = new Set(row.prefs.hidden ?? []);
+  type C = Signal & { library: number; areas: Record<string, number> };
+  const all = new Map<string, C>();
+  const get = (u: string) => {
+    let c = all.get(u);
+    if (!c) all.set(u, c = { u, saved: 0, liked: 0, commented: 0, searched: 0, following: 0, last: null, cols: {}, library: 0, areas: {} });
+    return c;
+  };
+  for (const s of row.creators) {
+    const c = get(s.u);
+    Object.assign(c, s, { library: 0, areas: {} });
+    // Collection names → your top-level folders ("Recipes — Asian" → Recipes).
+    for (const [col, n] of Object.entries(s.cols ?? {})) {
+      const area = rootName(findFolder(folders, col)?.id ?? null) ?? col;
+      c.areas[area] = (c.areas[area] ?? 0) + n;
+    }
+  }
+  for (const i of libItems ?? []) {
+    const u = String(i.author).toLowerCase().replace(/^@/, "");
+    if (!USER_RE.test(u)) continue;
+    const c = get(u);
+    c.library++;
+    const t = Date.parse(i.created_at) / 1000;
+    if (!c.last || t > c.last) c.last = t;
+    const area = rootName(i.folder_id);
+    if (area) c.areas[area] = (c.areas[area] ?? 0) + 1;
+  }
+  const now = Date.now() / 1000;
+  const creators = [...all.values()].map((c) => {
+    const raw = WEIGHTS.saved * c.saved + WEIGHTS.library * c.library + WEIGHTS.commented * c.commented +
+      WEIGHTS.searched * c.searched + WEIGHTS.liked * c.liked + WEIGHTS.following * c.following;
+    // Recent interest counts more: halves every two years, never below 40 %.
+    const years = c.last ? Math.max(0, (now - c.last) / (365 * 86400)) : 0;
+    const score = Math.round(raw * Math.max(0.4, Math.pow(0.5, years / 2)) * 10) / 10;
+    const area = Object.entries(c.areas).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    return {
+      u: c.u, score, area, saved: c.saved, liked: c.liked, commented: c.commented, searched: c.searched,
+      following: c.following > 0, library: c.library, last: c.last, pinned: pinned.has(c.u), hidden: hidden.has(c.u),
+    };
+  }).filter((c) => c.score > 0 || c.pinned)
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.score - a.score)
+    .slice(0, 1500);
+
+  // Topics: your folders by how much you saved there, then what Instagram had inferred.
+  const areaCount = new Map<string, number>();
+  for (const c of creators) if (c.area && !c.hidden) areaCount.set(c.area, (areaCount.get(c.area) ?? 0) + c.score);
+  const topics = [
+    ...[...areaCount.entries()].sort((a, b) => b[1] - a[1]).map(([name, w]) => ({ name, weight: Math.round(w), source: "saved" })),
+    ...row.topics.map((name) => ({ name, weight: 0, source: "instagram" })),
+  ];
+  return { creators, topics, searches: row.searches.slice(0, 60), imported_at: row.imported_at };
+}
+
+function tasteSummary(t: Awaited<ReturnType<typeof getTaste>> | null) {
+  if (!t || (!t.creators.length && !t.topics.length)) return "";
+  const top = t.creators.filter((c) => !c.hidden).slice(0, 40).map((c) => `@${c.u}${c.area ? ` (${c.area})` : ""}`).join(", ");
+  const lines = [
+    top && `Lieblings-Creator: ${top}`,
+    t.topics.length && `Themen: ${t.topics.slice(0, 25).map((x) => x.name).join(", ")}`,
+    t.searches.length && `Frühere Suchen: ${t.searches.slice(0, 20).join(", ")}`,
+  ].filter(Boolean);
+  return lines.join("\n").slice(0, 3500);
+}
+
+async function importTaste(b: { creators?: unknown[]; topics?: unknown[]; searches?: unknown[] }) {
+  const creators: Signal[] = [];
+  const seen = new Set<string>();
+  for (const raw of arr(b.creators).slice(0, 20000)) {
+    const x = raw as Record<string, unknown>;
+    const u = String(x?.u ?? "").toLowerCase().replace(/^@/, "");
+    if (!USER_RE.test(u) || seen.has(u)) continue;
+    seen.add(u);
+    const cols: Record<string, number> = {};
+    for (const [k, v] of Object.entries((x.cols ?? {}) as Record<string, unknown>).slice(0, 30)) { const n = num(v); if (n && k) cols[k.slice(0, 120)] = n; }
+    creators.push({
+      u, saved: num(x.saved), liked: num(x.liked), commented: num(x.commented), searched: num(x.searched),
+      following: num(x.following, 1), last: num(x.last, 4102444800) || null, cols,
+    });
+  }
+  const topics = [...new Set(strs(b.topics, 300).map((t) => t.slice(0, 80)))];
+  const searches = [...new Set(strs(b.searches, 500).map((t) => t.slice(0, 120)))].slice(0, 200);
+  const existing = await tasteRow();
+  const { error } = await db.from("taste").upsert({
+    id: "main", creators, topics, searches, prefs: existing.prefs, imported_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+  return { creators: creators.length, topics: topics.length, searches: searches.length };
+}
+
+async function setCreatorPref(b: { u?: string; pinned?: boolean; hidden?: boolean }) {
+  const u = String(b.u ?? "").toLowerCase().replace(/^@/, "");
+  if (!USER_RE.test(u)) throw new Error("Unknown creator.");
+  const row = await tasteRow();
+  const pinned = new Set(row.prefs.pinned ?? []), hidden = new Set(row.prefs.hidden ?? []);
+  if (typeof b.pinned === "boolean") { b.pinned ? pinned.add(u) : pinned.delete(u); if (b.pinned) hidden.delete(u); }
+  if (typeof b.hidden === "boolean") { b.hidden ? hidden.add(u) : hidden.delete(u); if (b.hidden) pinned.delete(u); }
+  const { error } = await db.from("taste").upsert({
+    id: "main", creators: row.creators, topics: row.topics, searches: row.searches,
+    prefs: { pinned: [...pinned], hidden: [...hidden] }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+  return { ok: true };
 }
 
 async function deleteAsk(id: string) {
