@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.10.3
+// @version      2.11.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.10.3'; // keep in sync with @version above
+  const VERSION = '2.11.0'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -45,7 +45,6 @@
     ],
     interests: 'Kochen und Rezepte, Reisen, praktische AI-Tipps, Interior, Sport, News',
     filter: true,
-    autoPreview: true, // the result in the middle of the screen plays a short preview by itself
     recent: [],
     day: '',
     usedSeconds: 0,
@@ -297,14 +296,7 @@
     }
     #igf-save.igf-done { background: #2f6f5e; }
     @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 20px; transform: none; } }
-    .igf-tile { position: relative !important; isolation: isolate; } /* our buttons stay below Instagram's bottom bar */
-    /* Preview layer: sits exactly on top of the thumbnail and never changes the tile's size. */
-    .igf-tile { overflow: hidden !important; }
-    .igf-inline { position: absolute !important; inset: 0 !important; z-index: 3; pointer-events: none; background: #000; overflow: hidden !important; }
-    .igf-inline video, .igf-inline img { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; max-width: none !important; object-fit: cover !important; display: block !important; }
-    .igf-inline .igf-pv-dots { position: absolute; left: 0; right: 0; top: 5px; z-index: 1; display: flex; gap: 3px; padding: 0 6px; }
-    .igf-inline .igf-pv-dots span { flex: 1; height: 2px; border-radius: 2px; background: rgba(255,255,255,.4); }
-    .igf-inline .igf-pv-dots span.on { background: #fff; }
+    .igf-tile { position: relative !important; isolation: isolate; } /* the ★ mark stays below Instagram's bottom bar */
     .igf-off { opacity: .14; filter: grayscale(1); transition: opacity .2s; }
     .igf-off:hover { opacity: .6; }
     #igf-filterbar {
@@ -487,8 +479,6 @@
     interests.value = s.interests || '';
     const filterOn = el('input', { type: 'checkbox', style: 'width:auto;margin-right:8px' });
     filterOn.checked = s.filter !== false;
-    const autoOn = el('input', { type: 'checkbox', style: 'width:auto;margin-right:8px' });
-    autoOn.checked = s.autoPreview !== false;
     const setup = el('textarea', { rows: '3', placeholder: conn ? 'Connected ✓ – paste a new code to change' : 'Paste the setup code from the Library app (Settings → Invite your partner)' });
     const msg = el('p', { class: 'igf-muted', style: 'margin-top:10px' });
 
@@ -499,7 +489,6 @@
       st.quick = quick.value.split('\n').map((q) => q.trim()).filter(Boolean).slice(0, 12);
       st.interests = interests.value.trim().slice(0, 600);
       st.filter = filterOn.checked;
-      st.autoPreview = autoOn.checked;
       if (setup.value.trim()) {
         try { saveConn(decodeSetup(setup.value)).then(() => renderHome()); } catch (err) { toast('That setup code doesn’t look right'); }
       }
@@ -526,7 +515,6 @@
         el('label', { text: 'Quick searches (one per line)' }), quick,
         el('label', { text: 'Your interests (the AI filter keeps results about these on profiles)' }), interests,
         el('label', { style: 'display:flex;align-items:center;color:inherit' }, [filterOn, 'Dim off-topic results with AI (about 0.01 cent per page)']),
-        el('label', { style: 'display:flex;align-items:center;color:inherit' }, [autoOn, 'Preview automatically: visible results play a short silent preview by themselves (max. 40 look-ups per search)']),
         el('label', { text: 'Our Library setup code' }), setup,
         el('div', { style: 'margin-top:14px' }, [el('button', { type: 'submit', text: 'Save settings' })]),
         msg,
@@ -734,164 +722,6 @@
     enterFullscreen(v);
   }
 
-  /* ------------------------------------------------------------------ *
-   * Quick preview of a search result: a reel is skimmed at a few points, a carousel cycles
-   * through its pictures. Loaded only when you tap ▶ (the same request Instagram's own web app makes).
-   * ------------------------------------------------------------------ */
-  const IG_APP_ID = '936619743392459';
-  const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  function mediaId(code) {
-    let id = 0n;
-    for (const ch of String(code).slice(0, 11)) { const i = B64.indexOf(ch); if (i < 0) return null; id = id * 64n + BigInt(i); }
-    return id.toString();
-  }
-  const mediaCache = new Map(); // code -> Promise<data>
-  function fetchMediaCached(code) {
-    if (!mediaCache.has(code)) mediaCache.set(code, fetchMedia(code).catch((e) => { throw e; }));
-    return mediaCache.get(code);
-  }
-  // Instagram's web app sends its own app id; the iPhone (mobile) site uses a different one than the desktop site.
-  let appIdCache = null;
-  function igAppId() {
-    if (appIdCache) return appIdCache;
-    const html = document.documentElement.innerHTML;
-    const m = html.match(/"(?:appId|APP_ID|app_id)"\s*:\s*"(\d{12,20})"/) || html.match(/X-IG-App-ID["']?\s*[:,]\s*["'](\d{12,20})/i);
-    appIdCache = m ? m[1] : (/iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) ? '1217981644879628' : IG_APP_ID);
-    return appIdCache;
-  }
-  const unesc = (u) => u.replace(/\\+\//g, '/').replace(/\\+u0026/g, '&').replace(/\\+u0025/g, '%').replace(/\\+u003[dD]/g, '=');
-  function slidesFromHtml(html) {
-    // Works for the embed page and for post pages: pick the video and the pictures out of the page data.
-    const flat = html.replace(/\\\\"/g, '"').replace(/\\"/g, '"');
-    const vid = flat.match(/"video_url"\s*:\s*"([^"]+)"/) || flat.match(/"video_versions"\s*:\s*\[\s*\{[^\]]*?"url"\s*:\s*"([^"]+)"/);
-    if (vid) return [{ video: unesc(vid[1]), image: null }];
-    const imgs = [];
-    const re = /"display_url"\s*:\s*"([^"]+)"/g; let m;
-    while ((m = re.exec(flat)) && imgs.length < 10) { const u = unesc(m[1]); if (!imgs.includes(u)) imgs.push(u); }
-    return imgs.map((u) => ({ video: null, image: u }));
-  }
-  async function fetchMedia(code) {
-    const reasons = [];
-    const id = mediaId(code);
-    if (id) {
-      try {
-        const r = await fetch('/api/v1/media/' + id + '/info/', { credentials: 'include', headers: { 'X-IG-App-ID': igAppId(), 'X-Requested-With': 'XMLHttpRequest' } });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const j = await r.json();
-        const it = j && j.items && j.items[0];
-        if (!it) throw new Error('empty');
-        const first = (xs) => (xs && xs[0] && xs[0].url) || null;
-        const slides = (it.carousel_media && it.carousel_media.length ? it.carousel_media : [it])
-          .map((m) => ({ video: first(m.video_versions), image: first(m.image_versions2 && m.image_versions2.candidates) }))
-          .filter((x) => x.video || x.image);
-        if (slides.length) return { slides, caption: (it.caption && it.caption.text) || '', user: (it.user && it.user.username) || '' };
-        throw new Error('no media');
-      } catch (e) { reasons.push('api ' + e.message); }
-    }
-    // Fallback: Instagram's public embed page, then the post page itself.
-    for (const path of ['/p/' + code + '/embed/', '/p/' + code + '/']) {
-      try {
-        const r = await fetch(path, { credentials: 'include' });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const slides = slidesFromHtml(await r.text());
-        if (slides.length) return { slides, caption: '', user: '' };
-        throw new Error('nothing found');
-      } catch (e) { reasons.push(path.includes('embed') ? 'embed ' + e.message : 'page ' + e.message); }
-    }
-    throw new Error(reasons.join(' · '));
-  }
-
-  // Automatic previews: every visible result plays a short silent preview by itself.
-  // Look-ups run one after another (about two per second), at most AUTO_MAX per search page,
-  // and only for results on screen – so it stays calm for Instagram and for the phone.
-  const AUTO_MAX = 40, AUTO_GAP = 500, AUTO_LIVE = 12, SKIM = [0.04, 0.22, 0.4, 0.58, 0.76, 0.9];
-  let auto = { page: '', used: 0, busy: false, last: 0, live: new Map() }; // live: tile -> stop()
-  function stopTile(a) { const stop = auto.live.get(a); if (stop) stop(); auto.live.delete(a); }
-  function stopInline() { Array.from(auto.live.keys()).forEach(stopTile); }
-  function visibleTiles() {
-    const vh = window.innerHeight, vw = window.innerWidth;
-    const out = [];
-    document.querySelectorAll('a.igf-tile').forEach((a) => {
-      if (a.classList.contains('igf-off')) return;
-      const r = a.getBoundingClientRect();
-      if (r.width < 60 || r.bottom < 40 || r.top > vh - 40 || r.right < 0 || r.left > vw) return;
-      out.push({ a, d: Math.hypot(r.left + r.width / 2 - vw / 2, r.top + r.height / 2 - vh / 2) });
-    });
-    return out.sort((x, y) => x.d - y.d).map((x) => x.a);
-  }
-  // The link itself can be an inline element with almost no height (Instagram sizes the
-  // picture's wrapper, not the link). Put the preview on the biggest box around the picture.
-  function previewHost(a) {
-    const img = a.querySelector('img');
-    const cands = [a];
-    for (let n = img && img.parentElement; n && n !== a; n = n.parentElement) cands.push(n);
-    let best = a, area = 0;
-    for (const n of cands) { const r = n.getBoundingClientRect(); if (r.height > 20 && r.width * r.height > area) { area = r.width * r.height; best = n; } }
-    if (getComputedStyle(best).position === 'static') best.style.position = 'relative';
-    best.style.overflow = 'hidden';
-    return best;
-  }
-  function playInline(a, data) {
-    const slides = data.slides;
-    const isVideo = slides.length === 1 && slides[0].video;
-    if (!isVideo && slides.length < 2) { auto.live.set(a, () => {}); return; } // a single photo: the thumbnail already shows it
-    const box = el('div', { class: 'igf-inline' });
-    const dots = el('div', { class: 'igf-pv-dots' });
-    const setDots = (n, on) => { dots.textContent = ''; for (let i = 0; i < n; i++) dots.appendChild(el('span', { class: i === on ? 'on' : '' })); };
-    let timer = null;
-    const offset = Math.floor(Math.random() * 900); // not every tile jumps at the same moment
-    if (isVideo) {
-      const v = el('video', { src: slides[0].video, muted: '', playsinline: '', autoplay: '', preload: 'auto' });
-      v.muted = true;
-      box.append(v, dots);
-      let step = 0;
-      const jump = () => {
-        if (!isFinite(v.duration) || !v.duration) return;
-        try { v.currentTime = SKIM[step] * v.duration; } catch (e) { /* ignore */ }
-        setDots(SKIM.length, step); step = (step + 1) % SKIM.length;
-      };
-      v.addEventListener('loadedmetadata', () => { jump(); v.play().catch(() => {}); });
-      setTimeout(() => { if (box.isConnected) timer = setInterval(jump, 1600); }, offset);
-    } else {
-      const im = el('img', { alt: '' });
-      box.append(im, dots);
-      let i = 0;
-      const show = () => { im.src = slides[i].image || ''; setDots(slides.length, i); i = (i + 1) % slides.length; };
-      show();
-      setTimeout(() => { if (box.isConnected) timer = setInterval(show, 1600); }, offset);
-    }
-    previewHost(a).appendChild(box);
-    auto.live.set(a, () => { clearInterval(timer); box.querySelectorAll('video').forEach((v) => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* ignore */ } }); box.remove(); });
-  }
-  function autoPreviewTick() {
-    const s = load();
-    const page = location.pathname + location.search;
-    if (page !== auto.page) { stopInline(); auto = { page, used: 0, busy: false, last: 0, live: new Map() }; }
-    if (s.autoPreview === false || !isGridPage() || document.getElementById('igf-root') || document.visibilityState !== 'visible') { stopInline(); return; }
-    const want = visibleTiles().slice(0, AUTO_LIVE);
-    const wantSet = new Set(want);
-    Array.from(auto.live.keys()).forEach((a) => { if (!wantSet.has(a) || !a.isConnected) stopTile(a); });
-    for (const a of want) {
-      if (auto.live.has(a)) continue;
-      const code = codeOf(a.getAttribute('href'));
-      if (!code) continue;
-      if (mediaCache.has(code)) {
-        mediaCache.get(code).then((data) => { if (!auto.live.has(a) && wantSet.has(a) && a.isConnected) playInline(a, data); }).catch(() => auto.live.set(a, () => {}));
-        continue;
-      }
-      // One new look-up at a time, spaced out.
-      if (auto.busy || auto.used >= AUTO_MAX || Date.now() - auto.last < AUTO_GAP) continue;
-      auto.busy = true; auto.used++; auto.last = Date.now();
-      fetchMediaCached(code).then((data) => { if (a.isConnected && !auto.live.has(a)) playInline(a, data); })
-        .catch((e) => {
-          auto.live.set(a, () => {});
-          auto.fails = (auto.fails || 0) + 1;
-          if (auto.fails === 3) toast('Previews aren’t loading: ' + String(e && e.message || e).slice(0, 120));
-        })
-        .finally(() => { auto.busy = false; auto.last = Date.now(); });
-    }
-  }
-
   function loginVisible() {
     return !!document.querySelector('input[type="password"], input[name="password"], form#loginForm, a[href^="/accounts/login"][role="button"]')
       && !document.querySelector('a[href$="/saved/"], svg[aria-label="Home"], svg[aria-label="Startseite"]');
@@ -908,11 +738,11 @@
     update(false);
   }
 
-  // Older versions (before 2.10) put ＋/▶ buttons on the tiles. If they show up,
+  // Older versions (before 2.10) put ＋/▶ buttons and previews on the tiles. If they show up,
   // a second, outdated copy of this script is still installed in the Userscripts app.
   var oldCopyWarned = false; // var: also used when this copy returns early
   function checkOldCopy(force) {
-    const stale = document.querySelectorAll('.igf-add, .igf-peek');
+    const stale = document.querySelectorAll('.igf-add, .igf-peek, .igf-inline');
     if (!stale.length && !force) return;
     stale.forEach((b) => b.remove());
     if (oldCopyWarned || !document.body) return;
@@ -932,7 +762,6 @@
     update(true);
     setInterval(() => { if (classify(location.pathname).type === 'allow') { scanTiles(); renderSaveButton(); } }, 800);
     document.addEventListener('click', onVideoTap, true);
-    setInterval(autoPreviewTick, 300);
     setInterval(tick, 1000);
     setInterval(checkOldCopy, 1000);
     // Instagram is a single-page app: catch in-app navigation quickly.
