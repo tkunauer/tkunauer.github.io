@@ -705,7 +705,8 @@
     app.append(
       h('header', { class: 'topbar' }, h('div', { class: 'topbar-row' }, h('h1', { text: 'Our Library' }))),
       h('main', null,
-        h('p', { style: 'margin:4px 0 0;color:var(--muted)', text: 'A calm, shared place for the recipes, travel tips and ideas you save – no feed, no reels rabbit hole.' }),
+        h('p', { style: 'margin:4px 0 14px;color:var(--muted)', text: 'A calm, shared place for the recipes, travel tips and ideas you save – no feed, no reels rabbit hole.' }),
+        instagramButton(),
         setupForm()));
   }
 
