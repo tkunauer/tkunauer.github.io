@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.0.0
+// @version      2.0.1
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -537,7 +537,8 @@
     const s = load();
     const over = secondsLeft(s) <= 0;
 
-    if (route.type === 'account') { removeRoot(); removePill(); lastHref = href; return; }
+    // Logged out: Instagram shows its login form (often on the home page). Never cover it.
+    if (route.type === 'account' || loginVisible()) { removeRoot(); removePill(); lastHref = href; return; }
 
     if (over) { renderDone(); removePill(); pauseMedia(); lastHref = href; return; }
 
@@ -659,11 +660,16 @@
     if (b.lastChild.textContent !== btxt) b.lastChild.textContent = btxt;
   }
 
+  function loginVisible() {
+    return !!document.querySelector('input[type="password"], input[name="password"], form#loginForm, a[href^="/accounts/login"][role="button"]')
+      && !document.querySelector('a[href$="/saved/"], svg[aria-label="Home"], svg[aria-label="Startseite"]');
+  }
+
   function tick() {
     const s = load();
     const r = document.getElementById('igf-root');
     const onDone = r && r.dataset.screen === 'done';
-    if (document.visibilityState === 'visible' && !onDone && classify(location.pathname).type !== 'account') {
+    if (document.visibilityState === 'visible' && !onDone && classify(location.pathname).type !== 'account' && !loginVisible()) {
       s.usedSeconds += 1;
     }
     save(s);
