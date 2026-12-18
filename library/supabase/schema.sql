@@ -109,5 +109,5 @@ begin
   insert into public.folders (name, icon, position) values ('Culture', '🎨', 7) returning id into k;
   insert into public.folders (name, parent_id) values ('Music', k), ('Art & Film', k);
   insert into public.folders (name, icon, position) values
-    ('AI & Tech', '🤖', 3), ('Home & Interior', '🏡', 4), ('Work & Business', '💼', 6), ('Style & Grooming', '👔', 8), ('Humour', '😂', 9);
+    ('AI & Tech', '🤖', 3), ('Home & Interior', '🏡', 4), ('Work & Business', '💼', 6), ('Style & Grooming', '👔', 8);
 end $$;

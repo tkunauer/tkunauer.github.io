@@ -189,7 +189,6 @@
     [/style|fashion|mode\b|groom/i, '👔'],
     [/work|business|job|career|arbeit|beruf/i, '💼'],
     [/music|musik|\bart\b|kunst|film|cultur|kultur|book|bücher/i, '🎨'],
-    [/humou?r|meme|funny|lustig/i, '😂'],
     [/news|nachricht/i, '📰'],
     [/kid|kinder|family|familie|baby/i, '🧸'],
     [/money|finanz|financ|invest/i, '💶'],

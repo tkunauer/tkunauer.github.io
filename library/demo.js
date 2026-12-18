@@ -39,7 +39,7 @@
     const sport = F('Sport & Outdoors', null, '🚴'); const bike = F('Cycling', sport); F('Hiking', sport); F('Training', sport);
     F('Work & Business', null, '💼');
     const culture = F('Culture', null, '🎨'); F('Music', culture); F('Art & Film', culture);
-    F('Style & Grooming', null, '👔'); F('Humour', null, '😂');
+    F('Style & Grooming', null, '👔');
     const chef = (o) => Object.assign({ refinement: 'solide', difficulty: 'mittel', active_time: null, course: 'Hauptgang', upgrades: [], local_seasonal: [], in_season_now: true, season_note: '', prep_ahead: [], storage_safety: [], leftovers: [], warnings: [], pairing: null }, o);
     const ig = (code) => ({ source: 'instagram', ig_code: code, url: 'https://www.instagram.com/reel/' + code + '/' });
     const items = [
@@ -121,7 +121,7 @@
   }
 
   let db = null;
-  const KEY = 'library.demo.v2'; // v2: topics with icons and categories
+  const KEY = 'library.demo.v3'; // v3: topics with icons and categories
   function load() {
     if (db) return db;
     try { db = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { db = null; }
