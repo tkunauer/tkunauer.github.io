@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.10.0
+// @version      2.10.1
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,13 +18,18 @@
 
 (function () {
   'use strict';
-  if (window.__igFocusLoaded) return;
+  const VERSION = '2.10.1'; // keep in sync with @version above
+  if (window.__igFocusVersion) return; // this or a newer copy already runs
+  // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
+  // an outdated second copy is installed: don't run twice, just tell the user.
+  const olderCopyRunning = !!window.__igFocusLoaded;
   window.__igFocusLoaded = true;
+  window.__igFocusVersion = VERSION;
+  if (olderCopyRunning) { setInterval(checkOldCopy, 1000); setTimeout(() => checkOldCopy(true), 1500); return; }
 
   /* ------------------------------------------------------------------ *
    * Settings & daily usage (stored in this browser only)
    * ------------------------------------------------------------------ */
-  const VERSION = '2.10.0'; // keep in sync with @version above
   const KEY = 'igFocus.v1';
   const BONUS_SECONDS = 5 * 60;
   const DEFAULTS = {
@@ -884,6 +889,23 @@
     update(false);
   }
 
+  // Older versions (before 2.10) put ＋/▶ buttons on the tiles. If they show up,
+  // a second, outdated copy of this script is still installed in the Userscripts app.
+  var oldCopyWarned = false; // var: also used when this copy returns early
+  function checkOldCopy(force) {
+    const stale = document.querySelectorAll('.igf-add, .igf-peek');
+    if (!stale.length && !force) return;
+    stale.forEach((b) => b.remove());
+    if (oldCopyWarned || !document.body) return;
+    oldCopyWarned = true;
+    const w = document.createElement('div');
+    w.id = 'igf-oldcopy';
+    w.textContent = 'An older copy of Instagram Focus is still installed and is getting in the way. Open the Userscripts app, delete every Instagram Focus entry except version ' + VERSION + ', then reload. (Tap to close)';
+    w.style.cssText = 'position:fixed;left:12px;right:12px;top:12px;z-index:2147483647;background:#b3261e;color:#fff;font:600 15px/1.35 -apple-system,system-ui,sans-serif;padding:14px 16px;border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.4)';
+    w.addEventListener('click', () => w.remove());
+    document.body.appendChild(w);
+  }
+
   injectCSS();
   async function start() {
     await loadConn();
@@ -893,6 +915,7 @@
     document.addEventListener('click', onVideoTap, true);
     setInterval(autoPreviewTick, 300);
     setInterval(tick, 1000);
+    setInterval(checkOldCopy, 1000);
     // Instagram is a single-page app: catch in-app navigation quickly.
     let seen = location.href;
     setInterval(() => { if (location.href !== seen) { seen = location.href; update(false); } }, 250);
