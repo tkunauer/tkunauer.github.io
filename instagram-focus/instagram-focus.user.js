@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.2.0
+// @version      2.3.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -27,8 +27,8 @@
   const KEY = 'igFocus.v1';
   const BONUS_SECONDS = 5 * 60;
   const DEFAULTS = {
-    dailyMinutes: 20,
-    nextDailyMinutes: null, // increases only take effect the next day
+    dailyMinutes: 0, // 0 = no daily limit
+    nextDailyMinutes: null, // loosening only takes effect the next day
     username: '',
     quick: [
       'rezepte karotten tomaten',
@@ -54,11 +54,12 @@
     let s = {};
     try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { s = {}; }
     s = Object.assign({}, DEFAULTS, s);
+    if (!s.noLimitDefault) { s.dailyMinutes = 0; s.nextDailyMinutes = null; s.noLimitDefault = true; } // 2.3: no limit by default
     if (s.day !== today()) {
       s.day = today();
       s.usedSeconds = 0;
       s.bonusUsed = false;
-      if (s.nextDailyMinutes) { s.dailyMinutes = s.nextDailyMinutes; s.nextDailyMinutes = null; }
+      if (s.nextDailyMinutes != null) { s.dailyMinutes = s.nextDailyMinutes; s.nextDailyMinutes = null; }
     }
     return s;
   }
@@ -68,7 +69,8 @@
   }
 
   function limitSeconds(s) { return s.dailyMinutes * 60 + (s.bonusUsed ? BONUS_SECONDS : 0); }
-  function secondsLeft(s) { return Math.max(0, limitSeconds(s) - s.usedSeconds); }
+  function hasLimit(s) { return s.dailyMinutes > 0; }
+  function secondsLeft(s) { return hasLimit(s) ? Math.max(0, limitSeconds(s) - s.usedSeconds) : Infinity; }
 
   /* ------------------------------------------------------------------ *
    * Our Library connection (kept in the script's own storage, not the page's)
@@ -384,7 +386,7 @@
 
     const wrap = el('div', { class: 'igf-wrap' }, [
       el('h1', { text: 'What are you here for?' }),
-      el('p', { class: 'igf-muted', text: fmtMin(secondsLeft(s)) + ' left today · no feed, no Reels tab, no Explore' }),
+      el('p', { class: 'igf-muted', text: (hasLimit(s) ? fmtMin(secondsLeft(s)) + ' left today' : 'No time limit') + ' · no feed, no Reels tab, no Explore' }),
       el('form', { class: 'igf-search', on: { submit: (e) => { e.preventDefault(); doSearch(input.value); } } }, [
         input,
         el('button', { type: 'submit', text: 'Search' }),
@@ -435,7 +437,7 @@
 
   function settingsPanel(s) {
     const user = el('input', { type: 'text', value: s.username, placeholder: 'yourusername', autocapitalize: 'off', autocomplete: 'off' });
-    const mins = el('input', { type: 'number', min: '1', max: '240', value: String(s.nextDailyMinutes || s.dailyMinutes) });
+    const mins = el('input', { type: 'number', min: '0', max: '240', value: String(s.nextDailyMinutes != null ? s.nextDailyMinutes : s.dailyMinutes) });
     const quick = el('textarea', { rows: '5' });
     quick.value = s.quick.join('\n');
     const interests = el('textarea', { rows: '3' });
@@ -455,9 +457,11 @@
       if (setup.value.trim()) {
         try { saveConn(decodeSetup(setup.value)).then(() => renderHome()); } catch (err) { toast('That setup code doesn’t look right'); }
       }
-      const m = Math.max(1, Math.min(240, parseInt(mins.value, 10) || st.dailyMinutes));
+      const parsed = parseInt(mins.value, 10);
+      const m = Math.max(0, Math.min(240, isNaN(parsed) ? st.dailyMinutes : parsed));
       let note = 'Saved.';
-      if (m > st.dailyMinutes) { st.nextDailyMinutes = m; note = 'Saved. The higher limit (' + m + ' min) starts tomorrow.'; }
+      const looser = hasLimit(st) && (m === 0 || m > st.dailyMinutes);
+      if (looser) { st.nextDailyMinutes = m; note = m === 0 ? 'Saved. No limit from tomorrow.' : 'Saved. The higher limit (' + m + ' min) starts tomorrow.'; }
       else { st.dailyMinutes = m; st.nextDailyMinutes = null; }
       save(st);
       renderHome();
@@ -472,7 +476,7 @@
       el('summary', { text: 'Settings' }),
       el('form', { on: { submit: onSave } }, [
         el('label', { text: 'Your Instagram username (for the Saved link)' }), user,
-        el('label', { text: 'Daily limit in minutes (raising it only applies from tomorrow)' }), mins,
+        el('label', { text: 'Daily limit in minutes – 0 = no limit (loosening it only applies from tomorrow)' }), mins,
         el('label', { text: 'Quick searches (one per line)' }), quick,
         el('label', { text: 'Your interests (the AI filter keeps results about these on profiles)' }), interests,
         el('label', { style: 'display:flex;align-items:center;color:inherit' }, [filterOn, 'Dim off-topic results with AI (about 0.01 cent per page)']),
@@ -489,10 +493,10 @@
     if (r.dataset.screen === 'done') return;
     r.dataset.screen = 'done';
     r.textContent = '';
-    const tomorrow = s.nextDailyMinutes || s.dailyMinutes;
+    const tomorrow = s.nextDailyMinutes != null ? s.nextDailyMinutes : s.dailyMinutes;
     r.appendChild(el('div', { class: 'igf-wrap' }, [
       el('h1', { text: 'That’s it for today.' }),
-      el('p', { class: 'igf-muted', style: 'margin-top:8px', text: 'You used your ' + Math.round(limitSeconds(s) / 60) + ' minutes. Tomorrow you get ' + tomorrow + ' minutes again.' }),
+      el('p', { class: 'igf-muted', style: 'margin-top:8px', text: 'You used your ' + Math.round(limitSeconds(s) / 60) + ' minutes. ' + (tomorrow > 0 ? 'Tomorrow you get ' + tomorrow + ' minutes again.' : 'From tomorrow there is no limit.') }),
       el('p', { style: 'margin-top:20px', text: 'Anything you found worth keeping is already in your saved collections.' }),
       el('div', { class: 'igf-row', style: 'margin-top:24px' }, [
         s.bonusUsed ? null : el('button', {
