@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.7.0
+// @version      2.8.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -291,9 +291,9 @@
     }
     #igf-save.igf-done { background: #2f6f5e; }
     @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 20px; transform: none; } }
-    .igf-tile { position: relative !important; }
+    .igf-tile { position: relative !important; isolation: isolate; } /* our buttons stay below Instagram's bottom bar */
     .igf-add {
-      position: absolute; right: 6px; bottom: 6px; z-index: 5; width: 34px; height: 34px; border-radius: 999px; border: 0;
+      position: absolute; left: 46px; bottom: 6px; z-index: 5; width: 34px; height: 34px; border-radius: 999px; border: 0;
       background: rgba(201,100,66,.95); color: #fff; font: 700 22px/34px -apple-system, sans-serif; text-align: center; padding: 0;
       box-shadow: 0 1px 6px rgba(0,0,0,.35); cursor: pointer;
     }
@@ -557,7 +557,7 @@
         el('label', { text: 'Quick searches (one per line)' }), quick,
         el('label', { text: 'Your interests (the AI filter keeps results about these on profiles)' }), interests,
         el('label', { style: 'display:flex;align-items:center;color:inherit' }, [filterOn, 'Dim off-topic results with AI (about 0.01 cent per page)']),
-        el('label', { style: 'display:flex;align-items:center;color:inherit' }, [autoOn, 'Preview automatically: the result in the middle of the screen plays by itself (max. 20 per search)']),
+        el('label', { style: 'display:flex;align-items:center;color:inherit' }, [autoOn, 'Preview automatically: visible results play a short silent preview by themselves (max. 40 look-ups per search)']),
         el('label', { text: 'Our Library setup code' }), setup,
         el('div', { style: 'margin-top:14px' }, [el('button', { type: 'submit', text: 'Save settings' })]),
         msg,
@@ -899,34 +899,33 @@
     if (slides.length > 1) pvTimer = setInterval(show, 1700);
   }
 
-  // Automatic preview: only the result nearest the middle of the screen, after scrolling stops for a moment,
-  // and at most AUTO_MAX look-ups per search page – so it stays one calm request at a time.
-  const AUTO_MAX = 20, AUTO_DELAY = 700, SKIM = [0.04, 0.22, 0.4, 0.58, 0.76, 0.9];
-  let auto = { page: '', used: 0, cand: null, since: 0, active: null, stop: null };
-  function stopInline() {
-    if (auto.stop) auto.stop();
-    auto.stop = null; auto.active = null;
-  }
-  function centerTile() {
+  // Automatic previews: every visible result plays a short silent preview by itself.
+  // Look-ups run one after another (about two per second), at most AUTO_MAX per search page,
+  // and only for results on screen – so it stays calm for Instagram and for the phone.
+  const AUTO_MAX = 40, AUTO_GAP = 500, AUTO_LIVE = 12, SKIM = [0.04, 0.22, 0.4, 0.58, 0.76, 0.9];
+  let auto = { page: '', used: 0, busy: false, last: 0, live: new Map() }; // live: tile -> stop()
+  function stopTile(a) { const stop = auto.live.get(a); if (stop) stop(); auto.live.delete(a); }
+  function stopInline() { Array.from(auto.live.keys()).forEach(stopTile); }
+  function visibleTiles() {
     const vh = window.innerHeight, vw = window.innerWidth;
-    let best = null, bestD = Infinity;
+    const out = [];
     document.querySelectorAll('a.igf-tile').forEach((a) => {
       if (a.classList.contains('igf-off')) return;
       const r = a.getBoundingClientRect();
-      if (r.width < 60 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) return;
-      const d = Math.hypot(r.left + r.width / 2 - vw / 2, r.top + r.height / 2 - vh / 2);
-      if (d < bestD) { bestD = d; best = a; }
+      if (r.width < 60 || r.bottom < 40 || r.top > vh - 40 || r.right < 0 || r.left > vw) return;
+      out.push({ a, d: Math.hypot(r.left + r.width / 2 - vw / 2, r.top + r.height / 2 - vh / 2) });
     });
-    return best;
+    return out.sort((x, y) => x.d - y.d).map((x) => x.a);
   }
   function playInline(a, data) {
     const slides = data.slides;
     const isVideo = slides.length === 1 && slides[0].video;
-    if (!isVideo && slides.length < 2) return; // a single photo: the thumbnail already shows it
+    if (!isVideo && slides.length < 2) { auto.live.set(a, () => {}); return; } // a single photo: the thumbnail already shows it
     const box = el('div', { class: 'igf-inline' });
     const dots = el('div', { class: 'igf-pv-dots' });
     const setDots = (n, on) => { dots.textContent = ''; for (let i = 0; i < n; i++) dots.appendChild(el('span', { class: i === on ? 'on' : '' })); };
     let timer = null;
+    const offset = Math.floor(Math.random() * 900); // not every tile jumps at the same moment
     if (isVideo) {
       const v = el('video', { src: slides[0].video, muted: '', playsinline: '', autoplay: '', preload: 'auto' });
       v.muted = true;
@@ -938,32 +937,41 @@
         setDots(SKIM.length, step); step = (step + 1) % SKIM.length;
       };
       v.addEventListener('loadedmetadata', () => { jump(); v.play().catch(() => {}); });
-      timer = setInterval(jump, 1500);
+      setTimeout(() => { if (box.isConnected) timer = setInterval(jump, 1600); }, offset);
     } else {
       const im = el('img', { alt: '' });
       box.append(im, dots);
       let i = 0;
       const show = () => { im.src = slides[i].image || ''; setDots(slides.length, i); i = (i + 1) % slides.length; };
-      show(); timer = setInterval(show, 1500);
+      show();
+      setTimeout(() => { if (box.isConnected) timer = setInterval(show, 1600); }, offset);
     }
     a.appendChild(box);
-    auto.stop = () => { clearInterval(timer); box.querySelectorAll('video').forEach((v) => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* ignore */ } }); box.remove(); };
+    auto.live.set(a, () => { clearInterval(timer); box.querySelectorAll('video').forEach((v) => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* ignore */ } }); box.remove(); });
   }
   function autoPreviewTick() {
     const s = load();
     const page = location.pathname + location.search;
-    if (page !== auto.page) { stopInline(); auto = { page, used: 0, cand: null, since: 0, active: null, stop: null }; }
+    if (page !== auto.page) { stopInline(); auto = { page, used: 0, busy: false, last: 0, live: new Map() }; }
     if (s.autoPreview === false || !isGridPage() || document.getElementById('igf-preview') || document.getElementById('igf-root') || document.visibilityState !== 'visible') { stopInline(); return; }
-    const a = centerTile();
-    if (a !== auto.cand) { auto.cand = a; auto.since = Date.now(); }
-    if (a === auto.active) return;
-    if (!a || Date.now() - auto.since < AUTO_DELAY) return;
-    const code = codeOf(a.getAttribute('href'));
-    if (!code) return;
-    if (!mediaCache.has(code)) { if (auto.used >= AUTO_MAX) return; auto.used++; }
-    stopInline();
-    auto.active = a;
-    fetchMediaCached(code).then((data) => { if (auto.active === a && !auto.stop && document.body.contains(a)) playInline(a, data); }).catch(() => {});
+    const want = visibleTiles().slice(0, AUTO_LIVE);
+    const wantSet = new Set(want);
+    Array.from(auto.live.keys()).forEach((a) => { if (!wantSet.has(a) || !a.isConnected) stopTile(a); });
+    for (const a of want) {
+      if (auto.live.has(a)) continue;
+      const code = codeOf(a.getAttribute('href'));
+      if (!code) continue;
+      if (mediaCache.has(code)) {
+        mediaCache.get(code).then((data) => { if (!auto.live.has(a) && wantSet.has(a) && a.isConnected) playInline(a, data); }).catch(() => auto.live.set(a, () => {}));
+        continue;
+      }
+      // One new look-up at a time, spaced out.
+      if (auto.busy || auto.used >= AUTO_MAX || Date.now() - auto.last < AUTO_GAP) continue;
+      auto.busy = true; auto.used++; auto.last = Date.now();
+      fetchMediaCached(code).then((data) => { if (a.isConnected && !auto.live.has(a)) playInline(a, data); })
+        .catch(() => { auto.live.set(a, () => {}); })
+        .finally(() => { auto.busy = false; auto.last = Date.now(); });
+    }
   }
 
   function loginVisible() {
