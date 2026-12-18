@@ -72,9 +72,19 @@
 
   function schedulePoll() {
     clearTimeout(pollTimer);
-    const busy = items.some((i) => i.status === 'processing');
+    const busy = items.some(isBusy);
     if (busy && Date.now() < pollUntil) pollTimer = setTimeout(refresh, 3000);
   }
+  function isBusy(i) { return ['pending', 'gathering', 'processing'].includes(i.status); }
+  const isNew = (i) => i.status === 'waiting_ai';
+
+  /* Claude app: the analysis and questions run there (your claude.ai plan, no API costs). */
+  function claudeLink(prompt) { return 'https://claude.ai/new?q=' + encodeURIComponent(prompt); }
+  const ASK_ANALYSE = 'Werte die neuen Einträge in unserer Library aus: sortiere sie in die passenden Ordner, bereite Rezepte auf und mach die Küchenchef-Auswertung.';
+  function askClaudeBtn(label, prompt, cls) {
+    return h('a', { class: 'btn ' + (cls || ''), href: claudeLink(prompt), target: '_blank', rel: 'noopener' }, label);
+  }
+
   function startPolling() { pollUntil = Date.now() + 3 * 60 * 1000; schedulePoll(); }
 
   /* ================================================================ *
@@ -201,6 +211,12 @@
     grid.append(addFolderTile(null));
     list.append(grid);
 
+    const fresh = items.filter(isNew).length;
+    if (fresh) list.append(h('div', { class: 'panel claude' },
+      h('p', { style: 'margin:0 0 10px' }, h('strong', { text: fresh + (fresh === 1 ? ' post isn’t' : ' posts aren’t') + ' analysed yet.' }),
+        ' Claude sorts them, writes up recipes and adds the chef’s notes – via the Claude app, no extra costs.'),
+      askClaudeBtn('Analyse in Claude', ASK_ANALYSE)));
+
     list.append(h('div', { class: 'section-title' }, 'Recently saved'));
     if (!items.length) {
       list.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing saved yet' }),
@@ -241,6 +257,10 @@
     list.append(h('div', { class: 'section-title' }, 'In your library'));
     renderItems(list, items.filter((i) => matches(i, q)), 'Nothing saved matches “' + q + '”.', true);
 
+    list.append(h('div', { class: 'panel claude' },
+      h('p', { style: 'margin:0 0 10px', text: 'Got a question? Claude can read through everything you saved and answer it.' }),
+      askClaudeBtn('Ask Claude: “' + (q.length > 40 ? q.slice(0, 40) + '…' : q) + '”', 'Schau in unserer Library nach und beantworte: ' + q)));
+
     list.append(h('div', { class: 'section-title' }, 'Find something new'));
     list.append(h('div', { class: 'panel', style: 'margin-top:0' },
       h('p', { style: 'margin:0 0 12px', text: 'Look for Instagram posts and reels about “' + q + '” without opening the feed. Save the good ones with the Share button.' }),
@@ -257,7 +277,8 @@
   }
 
   function statusBadge(i) {
-    if (i.status === 'processing') return h('span', { class: 'badge' }, h('span', { class: 'spinner' }), 'Reading…');
+    if (isBusy(i)) return h('span', { class: 'badge' }, h('span', { class: 'spinner' }), i.status === 'processing' ? 'AI…' : 'Reading…');
+    if (isNew(i)) return h('span', { class: 'badge new', text: 'New' });
     if (i.status === 'needs_caption') return h('span', { class: 'badge warn', text: 'Needs caption' });
     if (i.status === 'error') return h('span', { class: 'badge err', text: 'Problem' });
     if (i.content_type === 'recipe' && i.recipe) return h('span', { class: 'badge', text: 'Recipe' });
@@ -273,7 +294,7 @@
         statusBadge(i),
         i.source === 'instagram' ? h('span', { class: 'play' }, icon('play')) : null),
       h('div', { class: 'meta' },
-        h('div', { class: 'title', text: i.title || (i.status === 'processing' ? 'Reading the post…' : hostOf(i.url)) }),
+        h('div', { class: 'title', text: i.title || (isBusy(i) ? 'Reading the post…' : hostOf(i.url)) }),
         h('div', { class: 'sub', text: showPath ? pathLabel(i.folder_id) + (i.auto_filed && i.folder_id ? ' · sorted by AI' : '') : (i.author ? '@' + i.author.replace(/^@/, '') : hostOf(i.url)) })));
   }
 
@@ -393,12 +414,12 @@
       action: h('button', { class: 'icon-btn', 'aria-label': 'More', onclick: () => itemMenu(i) }, icon('more')),
     });
     fillItem(body, i);
-    if (i.status === 'processing') {
+    if (isBusy(i)) {
       const t = setInterval(async () => {
         if (!document.body.contains(s.el)) return clearInterval(t);
         await refresh();
         const fresh = items.find((x) => x.id === id);
-        if (fresh && fresh.status !== 'processing') { clearInterval(t); body.textContent = ''; fillItem(body, fresh); s.el.querySelector('h1').textContent = fresh.title || 'Saved post'; }
+        if (fresh && !isBusy(fresh)) { clearInterval(t); body.textContent = ''; fillItem(body, fresh); s.el.querySelector('h1').textContent = fresh.title || 'Saved post'; }
       }, 3000);
     }
   }
@@ -418,7 +439,7 @@
     }
     body.append(media);
 
-    body.append(h('div', { class: 'detail-title', text: i.title || (i.status === 'processing' ? 'Reading the post…' : hostOf(i.url)) }));
+    body.append(h('div', { class: 'detail-title', text: i.title || (isBusy(i) ? 'Reading the post…' : hostOf(i.url)) }));
     body.append(h('div', { class: 'detail-sub' },
       i.author ? '@' + i.author.replace(/^@/, '') + ' · ' : '',
       h('a', { href: '#', onclick: (e) => { e.preventDefault(); moveItem(i); } }, pathLabel(i.folder_id)),
@@ -426,7 +447,10 @@
     if (i.summary) body.append(h('p', { text: i.summary, style: 'margin:10px 0 0' }));
     if (i.tags && i.tags.length) body.append(h('div', { class: 'chips' }, i.tags.map((t) => h('button', { class: 'chip', text: t, onclick: () => { query = t; keepQuery = true; go('#/'); } }))));
 
-    if (i.status === 'processing') body.append(h('div', { class: 'notice', text: 'Reading the caption and picture… this takes a few seconds.' }));
+    if (isBusy(i)) body.append(h('div', { class: 'notice', text: 'Reading the caption and picture… this takes a few seconds.' }));
+    if (isNew(i)) body.append(h('div', { class: 'panel claude' },
+      h('p', { style: 'margin:0 0 10px', text: 'Not analysed yet. Claude sorts it, writes up the recipe and adds the chef’s notes.' }),
+      askClaudeBtn('Analyse in Claude', 'Werte diesen Eintrag in unserer Library aus (id ' + i.id + '): sortieren, Rezept aufbereiten, Küchenchef-Auswertung.')));
     if (i.error) body.append(h('div', { class: 'notice' + (i.status === 'error' ? ' err' : ''), text: i.error }));
     if (i.status === 'needs_caption' || i.status === 'error') body.append(captionPaster(i, true));
 
@@ -434,6 +458,8 @@
     if (i.recipe && i.chef) body.append(chefPanel(i.chef));
     if (i.places && i.places.length) body.append(placesPanel(i.places));
     if (i.tips && i.tips.length) body.append(h('div', { class: 'panel' }, h('h3', { text: 'Tips' }), h('ul', { class: 'tips' }, i.tips.map((t) => h('li', { text: t })))));
+    if (!isBusy(i) && !isNew(i)) body.append(h('div', { class: 'row', style: 'margin-top:14px' },
+      askClaudeBtn('Ask Claude about this', 'Zu unserem Library-Eintrag „' + (i.title || i.url) + '“ (id ' + i.id + '): ', 'secondary')));
 
     // Note
     const note = h('textarea', { class: 'input', placeholder: 'Add a note…', rows: 3 });
@@ -634,11 +660,86 @@
         h('p', { class: 'hint', style: 'margin-top:0' }, 'Build the “Save to our library” shortcut once using the ', h('a', { href: 'setup.html#shortcut', target: '_blank' }, 'shortcut guide'), '. You need these two values:'),
         h('label', { class: 'field', text: 'URL' }), h('input', { class: 'input', readonly: true, value: apiBase() + '/items' }),
         h('label', { class: 'field', text: 'Header x-space-code' }), h('input', { class: 'input', readonly: true, value: config.code })),
+      h('div', { class: 'panel' }, h('h3', { text: 'Claude connector' }),
+        h('p', { class: 'hint', style: 'margin-top:0' }, 'Add this once in the Claude app (Settings → Connectors → Add custom connector). Then Claude can sort, analyse and answer questions about your library. ', h('a', { href: 'setup.html#claude', target: '_blank' }, 'Guide'), '. Keep this link private – it contains your space code.'),
+        h('input', { class: 'input', readonly: true, value: apiBase() + '/mcp/' + encodeURIComponent(config.code) }),
+        h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn secondary', text: 'Copy connector link', onclick: async () => {
+          try { await navigator.clipboard.writeText(apiBase() + '/mcp/' + encodeURIComponent(config.code)); toast('Copied'); } catch (e) { toast('Select the text and copy it'); }
+        } }))),
+      importPanel(),
       h('details', { class: 'panel' }, h('summary', { text: 'Change connection' }), setupForm(() => s.close())),
       h('button', { class: 'btn danger block', style: 'margin-top:16px', text: 'Disconnect this device', onclick: () => {
         if (!confirm('Disconnect this device? Your library stays saved online.')) return;
         localStorage.removeItem(CFG_KEY); localStorage.removeItem(CACHE_KEY); config = null; folders = []; items = []; closeSheets(); render();
       } })));
+  }
+
+  /* ---------- Instagram data export import ---------- */
+  // Reads saved_collections.json / saved_posts.json from Instagram's "Download your information".
+  // The format changes now and then, so we walk the whole file: a collection title is a
+  // "Name"/"title" entry without a link, every instagram.com link after it belongs to it.
+  function parseInstagramExport(data, fileName) {
+    const out = [];
+    let current = null;
+    const isIg = (u) => typeof u === 'string' && /instagram\.com\/(?:[\w.]+\/)?(p|reel|reels|tv)\//i.test(u);
+    function walk(node) {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (!node || typeof node !== 'object') return;
+      const sm = node.string_map_data || {};
+      const nameEntry = sm.Name || sm.name || sm.Collection || sm.Sammlung;
+      if (nameEntry && !nameEntry.href && nameEntry.value && !Object.values(sm).some((v) => v && isIg(v.href))) current = nameEntry.value;
+      if (typeof node.title === 'string' && node.title && !node.href && !node.string_map_data && !node.string_list_data) current = node.title;
+      for (const k in node) {
+        const v = node[k];
+        if (k === 'href' && isIg(v)) out.push({ url: v, collection: current });
+        else if (v && typeof v === 'object') walk(v);
+      }
+    }
+    walk(data);
+    // saved_posts.json (no collections): everything lands in the Inbox for Claude to sort.
+    if (/saved_posts/i.test(fileName || '')) out.forEach((e) => { e.collection = null; });
+    const seen = new Set();
+    return out.filter((e) => { const k = e.url.replace(/[?#].*$/, ''); if (seen.has(k)) return false; seen.add(k); return true; })
+      .map((e) => ({ url: e.url, collection: fixMojibake(e.collection) }));
+  }
+  // Instagram exports write non-ASCII as Latin-1-escaped UTF-8 ("Ã¤" instead of "ä").
+  function fixMojibake(s) {
+    if (!s || !/[\u00c2-\u00f4][\u0080-\u00bf]/.test(s)) return s;
+    try { return decodeURIComponent(escape(s)); } catch (e) { return s; }
+  }
+
+  function importPanel() {
+    const status = h('p', { class: 'hint', style: 'margin:10px 0 0' });
+    const file = h('input', { type: 'file', accept: '.json,application/json', multiple: true, class: 'input' });
+    const run = async () => {
+      if (!file.files.length) return toast('Choose the file first');
+      let entries = [];
+      try {
+        for (const f of file.files) entries = entries.concat(parseInstagramExport(JSON.parse(await f.text()), f.name));
+      } catch (e) { return toast('That file isn’t valid JSON. Choose “JSON” when you request the download.'); }
+      if (!entries.length) return toast('No Instagram posts found in that file');
+      let imported = 0, skipped = 0;
+      try {
+        for (let n = 0; n < entries.length; n += 200) {
+          status.textContent = 'Importing ' + Math.min(n + 200, entries.length) + ' / ' + entries.length + '…';
+          const r = await api('POST', '/import', { entries: entries.slice(n, n + 200) });
+          imported += r.imported; skipped += r.skipped;
+        }
+        status.textContent = imported + ' imported, ' + skipped + ' already there. Fetching pictures and captions…';
+        await refresh();
+        for (let guard = 0; guard < 400; guard++) {
+          const r = await api('POST', '/queue/scrape');
+          status.textContent = 'Fetching pictures and captions… ' + r.remaining + ' left';
+          if (!r.remaining || !r.done) break;
+          if (guard % 4 === 3) refresh();
+        }
+        status.textContent = 'Done. Now tap “Analyse in Claude” on the home screen.';
+        refresh();
+      } catch (e) { status.textContent = 'Stopped: ' + e.message + ' – you can run the import again, nothing gets doubled.'; }
+    };
+    return h('details', { class: 'panel' }, h('summary', { text: 'Import from Instagram' }),
+      h('p', { class: 'hint' }, 'Instagram → Settings → Accounts Center → Your information and permissions → Download your information → Some of your information → “Saved” → Format JSON. Then choose ', h('b', { text: 'saved_collections.json' }), ' (keeps your collections as folders) and optionally saved_posts.json.'),
+      file, h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn', text: 'Import', onclick: run })), status);
   }
 
   /* ================================================================ *

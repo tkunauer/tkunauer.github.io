@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Library Setup Guide</title>
-<meta name="description" content="One-time setup for Our Library: storage, recipe AI, iPhone app and Share-menu shortcut.">
+<meta name="description" content="One-time setup for Our Library: storage, iPhone app, Share-menu shortcut and the Claude connector.">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 <style>
@@ -27,33 +27,22 @@
 <main>
   <p><a href="./">← Back to the app</a></p>
   <h1>Set up Our Library</h1>
-  <p class="lead">One-time setup, about 25 minutes. Only one of you does steps 1–4. The other just installs the app and pastes a setup code.</p>
+  <p class="lead">One-time setup, about 25 minutes, no API costs. Only one of you does steps 1–3 and 5–6. The other just installs the app and pastes a setup code.</p>
 
   <section class="step">
-    <h2><span class="n">1</span>Get a Claude API key (for recipe extraction)</h2>
-    <p class="time">5 minutes</p>
-    <ol>
-      <li>Go to <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a> and create an account.</li>
-      <li>Open <strong>Billing</strong> and add a small prepaid balance, e.g. $5. There’s no subscription, and you can turn off auto-reload.</li>
-      <li>Open <strong>API Keys</strong> → <strong>Create Key</strong>, name it “library”, and copy the key (starts with <code>sk-ant-</code>). Keep it somewhere safe for step 3.</li>
-    </ol>
-    <div class="cost">The app uses <strong>Claude Haiku 5.5</strong>, which costs about 0.1 cents per saved post, so $5 lasts for thousands of saves.</div>
-  </section>
-
-  <section class="step">
-    <h2><span class="n">2</span>Create the free storage (Supabase)</h2>
+    <h2><span class="n">1</span>Create the free storage (Supabase)</h2>
     <p class="time">5 minutes</p>
     <ol>
       <li>Go to <a href="https://supabase.com/dashboard" target="_blank" rel="noopener">supabase.com</a> and sign up (signing in with GitHub works). The free plan is enough, and no card is needed.</li>
       <li>Click <strong>New project</strong>. Name it “library”, choose a region close to you, set a database password (you won’t need it again), then <strong>Create</strong>. Wait about a minute.</li>
       <li>In the left menu open <strong>SQL Editor</strong> → <strong>New query</strong>. Paste the database setup and press <strong>Run</strong>:
         <div class="copyrow"><button class="btn" data-copy="supabase/schema.sql">Copy database setup</button></div>
-        It should say “Success”. This creates your folders (Cuisine → Asian, Italian…, Travel, Design, Fashion). You can rename them in the app later.</li>
+        It should say “Success”. This creates your folders, matching your Instagram collections (Recipes → Asian, Seafood &amp; Fish…, Travel &amp; Places → Argentina, Vienna, Home &amp; Interior, AI…). You can rename them in the app later.</li>
     </ol>
   </section>
 
   <section class="step">
-    <h2><span class="n">3</span>Add the server function</h2>
+    <h2><span class="n">2</span>Add the server function</h2>
     <p class="time">5 minutes</p>
     <ol>
       <li>In Supabase open <strong>Edge Functions</strong> → <strong>Deploy a new function</strong> → <strong>Via Editor</strong>.</li>
@@ -61,19 +50,15 @@
         <div class="copyrow"><button class="btn" data-copy="supabase/functions/api/index.ts">Copy server code</button></div>
         Then click <strong>Deploy</strong>.</li>
       <li>Open the function’s <strong>Details/Settings</strong> and turn <strong>off</strong> “Enforce JWT verification” (sometimes called “Verify JWT”). The app uses your space code instead. Save.</li>
-      <li>Go to <strong>Edge Functions → Secrets</strong> and add two secrets:
-        <ul>
-          <li><code>ANTHROPIC_API_KEY</code> = the key from step 1</li>
-          <li><code>SPACE_CODE</code> = your shared password. Use this randomly generated one:
+      <li>Go to <strong>Edge Functions → Secrets</strong> and add the secret <code>SPACE_CODE</code> = your shared password. Use this randomly generated one:
             <div class="copyrow"><span class="mono" id="gen"></span><button class="btn secondary" id="copyGen">Copy</button></div></li>
-        </ul></li>
       <li>Your <strong>server address</strong> is shown on the function’s page. It looks like
         <code>https://abcdefgh.supabase.co/functions/v1/api</code></li>
     </ol>
   </section>
 
   <section class="step">
-    <h2><span class="n">4</span>Install the app on your iPhone</h2>
+    <h2><span class="n">3</span>Install the app on your iPhone</h2>
     <p class="time">2 minutes</p>
     <ol>
       <li>Open <a href="./">tkunauer.github.io/library</a> in <strong>Safari</strong>.</li>
@@ -81,11 +66,11 @@
       <li>Open <strong>Library</strong> from your home screen and enter the server address and space code.</li>
       <li>In the app tap ⚙︎ → <strong>Copy setup code</strong> and send it to your partner, e.g. via AirDrop or a message.</li>
     </ol>
-    <div class="tip"><strong>Your partner:</strong> only needs step 4 (Add to Home Screen) and then pastes the setup code into the app. Done.</div>
+    <div class="tip"><strong>Your partner:</strong> only needs step 3 (Add to Home Screen) and then pastes the setup code into the app. Done.</div>
   </section>
 
   <section class="step" id="shortcut">
-    <h2><span class="n">5</span>“Save to our library” in the Share menu</h2>
+    <h2><span class="n">4</span>“Save to our library” in the Share menu</h2>
     <p class="time">5 minutes, on each iPhone</p>
     <p>This lets you save from Instagram, Safari, TikTok or any recipe site with two taps. In the Library app, ⚙︎ Settings shows the two values you need.</p>
     <ol>
@@ -101,11 +86,41 @@
       <li>Add the action <strong>Show Notification</strong> with the text “Saved ✓”.</li>
       <li>Done. Test it: in Instagram tap <strong>Share</strong> on a reel → <strong>Share to…</strong> / <strong>More</strong> → <strong>Save to our library</strong>.</li>
     </ol>
-    <div class="tip">New saves land in the right folder automatically when the AI finds a good match. Otherwise they go to the <strong>Inbox</strong>. Recipes, places and tips are extracted within a few seconds.</div>
+    <div class="tip">The picture and caption are fetched within seconds. The post is marked <strong>New</strong> until Claude has analysed it (step 5).</div>
+  </section>
+
+  <section class="step" id="claude">
+    <h2><span class="n">5</span>Connect Claude (sorting, recipes, Küchenchef, questions)</h2>
+    <p class="time">3 minutes, once – uses your Claude plan, no API costs</p>
+    <ol>
+      <li>In the Library app open ⚙︎ Settings → <strong>Copy connector link</strong>. Keep it private: it contains your space code.</li>
+      <li>On <a href="https://claude.ai/settings/connectors" target="_blank" rel="noopener">claude.ai → Settings → Connectors</a> choose <strong>Add custom connector</strong>. Name it “Library”, paste the link, <strong>Add</strong>. It then shows up in the Claude app on your iPhone too.</li>
+      <li>In a chat, make sure “Library” is switched on (the <strong>+</strong> / tools menu). The first time, allow its tools (“Always allow” is fine).</li>
+    </ol>
+    <p>Then just write, for example:</p>
+    <ul>
+      <li>“Werte die neuen Einträge in unserer Library aus.” – Claude sorts them into your folders, writes up recipes in German with metric amounts, and adds the Küchenchef notes. The app has a button for this.</li>
+      <li>“Welches Rezept aus der Library passt jetzt im Dezember für Gäste und lässt sich vorbereiten?”</li>
+      <li>“Was hatten wir für Restaurants in Buenos Aires gespeichert?”</li>
+      <li>“Leg einen Ordner Recipes › Austrian an und verschieb die Kärntner Kasnudeln dorthin.”</li>
+    </ul>
+    <div class="tip">Your partner can browse and search everything in the app. Analysing and asking needs a Claude plan, so that runs on yours. If your partner gets their own Claude plan, they add the same link.</div>
+  </section>
+
+  <section class="step" id="import">
+    <h2><span class="n">6</span>Import what you already saved on Instagram</h2>
+    <p class="time">Request takes minutes to a day, import 5 minutes</p>
+    <ol>
+      <li>Instagram → Profile → ☰ → <strong>Accounts Center</strong> → <strong>Your information and permissions</strong> → <strong>Download your information</strong>.</li>
+      <li>Choose <strong>Some of your information</strong> → only <strong>Saved</strong>, format <strong>JSON</strong>, date range <strong>All time</strong>. Instagram emails you when it’s ready.</li>
+      <li>Download the ZIP on your iPhone and open it in the Files app (tap it to unzip). The files are in <code>your_instagram_activity/saved/</code>.</li>
+      <li>In the Library app: ⚙︎ Settings → <strong>Import from Instagram</strong> → choose <code>saved_collections.json</code> (and optionally <code>saved_posts.json</code>) → <strong>Import</strong>. Each collection goes into the matching folder; new collections become new folders.</li>
+      <li>Leave the app open while it fetches pictures and captions. Then ask Claude to analyse the new entries. With many posts, say “mach weiter” until everything’s done – Claude works through them in batches.</li>
+    </ol>
   </section>
 
   <section class="step">
-    <h2><span class="n">6</span>Optional: lock Instagram for each other</h2>
+    <h2><span class="n">7</span>Optional: lock Instagram for each other</h2>
     <p class="time">3 minutes</p>
     <ol>
       <li>Settings → <strong>Screen Time</strong> → <strong>App Limits</strong> → <strong>Add Limit</strong> → Instagram → e.g. 10 minutes a day.</li>
@@ -118,10 +133,15 @@
     <h2>Good to know</h2>
     <ul>
       <li>Recipes that are only <strong>spoken</strong> in a video can’t be read automatically. Open the post, tap “Add the caption” or Edit, and type them in.</li>
-      <li>If Instagram blocks reading a caption, the post shows “Needs caption”. Paste the caption text and it’s extracted right away.</li>
+      <li>If Instagram blocks reading a caption, the post shows “Needs caption”. Paste the caption text, then let Claude analyse it.</li>
       <li>Videos play inside the app with Instagram’s official player. Only public posts can be shown this way.</li>
-      <li>Anyone who has the space code can see and change the library, so only share it with each other.</li>
+      <li>Anyone who has the space code or the connector link can see and change the library, so only share it with each other.</li>
     </ul>
+  </section>
+
+  <section class="step">
+    <h2>Optional: fully automatic analysis (paid)</h2>
+    <p>If you’d rather not ask Claude at all, the server can analyse each post the moment you save it with the Claude API. That costs about 0.1 cents per post and needs a prepaid balance at <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a> (separate from your Claude plan). Create an API key there and add it as the secret <code>ANTHROPIC_API_KEY</code> in step 2. Remove the secret to go back to free.</p>
   </section>
 </main>
 <script>

@@ -28,13 +28,18 @@ create table if not exists public.items (
   places       jsonb,
   tips         jsonb,
   tags         jsonb,
-  status       text not null default 'processing',   -- processing | ready | needs_caption | error
+  status       text not null default 'pending',      -- pending | gathering | waiting_ai | processing | ready | needs_caption | error
   error        text,
   created_at   timestamptz not null default now()
 );
 
 -- Küchenchef-Auswertung je Rezept (safe to re-run on an existing database).
 alter table public.items add column if not exists chef jsonb;
+-- Structured recipe data from web pages.
+alter table public.items add column if not exists extra jsonb;
+alter table public.items alter column status set default 'pending';
+create index if not exists items_status_idx on public.items(status);
+create index if not exists items_ig_code_idx on public.items(ig_code);
 
 create index if not exists items_folder_idx on public.items(folder_id);
 create index if not exists folders_parent_idx on public.folders(parent_id);
@@ -48,12 +53,19 @@ insert into storage.buckets (id, name, public)
 values ('covers', 'covers', true)
 on conflict (id) do nothing;
 
--- A few starter folders (rename or delete them in the app).
-insert into public.folders (name)
-select v from (values ('Cuisine'), ('Travel'), ('Design'), ('Fashion')) as t(v)
-where not exists (select 1 from public.folders);
-
-insert into public.folders (name, parent_id)
-select sub, (select id from public.folders where name = 'Cuisine' and parent_id is null limit 1)
-from (values ('Asian'), ('Italian'), ('Quick dinners'), ('Baking')) as t(sub)
-where not exists (select 1 from public.folders where parent_id is not null);
+-- Starter folders = your Instagram collections (only if there are no folders yet).
+-- Rename, nest or delete them in the app at any time.
+do $$
+declare r uuid; t uuid;
+begin
+  if exists (select 1 from public.folders) then return; end if;
+  insert into public.folders (name) values ('Recipes') returning id into r;
+  insert into public.folders (name, parent_id) values
+    ('Asian', r), ('Curries & Noodles', r), ('Seafood & Fish', r), ('Meat & Poultry', r),
+    ('Salads & Veg', r), ('Italian & Mediterranean', r), ('Snacks & Sides', r), ('Baking & Sweets', r);
+  insert into public.folders (name) values ('Travel & Places') returning id into t;
+  insert into public.folders (name, parent_id) values ('Argentina', t), ('Vienna', t);
+  insert into public.folders (name) values
+    ('Home & Interior'), ('Style & Grooming'), ('Sport & Training'), ('Cycling & Hiking'),
+    ('AI'), ('Work & Business'), ('Music'), ('Art, Film & Culture'), ('Humour & Memes');
+end $$;

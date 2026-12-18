@@ -2,20 +2,28 @@
 //
 // One function serves the whole API. Every request must carry the shared
 // "space code" in the `x-space-code` header; there are no user accounts.
+// The Claude connector uses /mcp/<space code> instead (no header possible).
+//
+// AI without API costs: the analysis (sorting, recipe, Küchenchef) and your questions run in the
+// Claude app through the connector at /mcp/<space code>, using your claude.ai plan.
+// Optional and paid: with ANTHROPIC_API_KEY set, the server analyses new posts itself.
 //
 // Routes (all under /functions/v1/api):
-//   GET    /library                 -> { folders, items }
-//   POST   /items                   { url | text, folder_id?, note? } -> item (extraction runs in background)
-//   PATCH  /items/:id               { folder_id?, title?, note?, caption?, recipe?, places?, tips? }
-//   POST   /items/:id/reprocess     { caption? }  -> re-run extraction (optionally with pasted caption)
+//   GET    /library                 -> { folders, items, ai }
+//   POST   /items                   { url | text, folder_id?, note? } -> item
+//   PATCH  /items/:id               { folder_id?, title?, note?, caption?, recipe?, places?, tips?, chef? }
+//   POST   /items/:id/reprocess     { caption? }  -> read the post again (optionally with pasted caption)
 //   DELETE /items/:id
+//   POST   /import                  { entries: [{ url, collection }] }  (Instagram data export)
+//   POST   /queue/scrape            -> fetch captions + covers for up to 5 imported posts (free)
 //   POST   /folders                 { name, parent_id? }
 //   PATCH  /folders/:id             { name?, parent_id? }
 //   DELETE /folders/:id             (items and sub-folders move to the parent)
 //
-// Secrets to set in Supabase (Project Settings -> Edge Functions -> Secrets):
-//   SPACE_CODE         the shared password you and your partner use
-//   ANTHROPIC_API_KEY  Claude API key used for recipe / tips extraction
+// Secrets (Project Settings -> Edge Functions -> Secrets):
+//   SPACE_CODE         the shared password you and your partner use (required)
+//   CHEF_LOCATION      optional, default "Wolfsberg, Kärnten (Österreich)"
+//   ANTHROPIC_API_KEY  optional and paid: lets the server analyse posts itself
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import Anthropic from "npm:@anthropic-ai/sdk@1.16.0";
@@ -31,10 +39,11 @@ const SPACE_CODE = Deno.env.get("SPACE_CODE") ?? "";
 const anthropic = Deno.env.get("ANTHROPIC_API_KEY") ? new Anthropic() : null;
 const MODEL = "claude-haiku-5-5";
 const BUCKET = "covers";
+const CHEF_LOCATION = Deno.env.get("CHEF_LOCATION") ?? "Wolfsberg, Kärnten (Österreich)";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "content-type, x-space-code",
+  "Access-Control-Allow-Headers": "content-type, x-space-code, mcp-protocol-version, mcp-session-id",
   "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
 };
 
@@ -49,20 +58,33 @@ function safeEqual(a: string, b: string) {
   return r === 0;
 }
 
+// deno-lint-ignore no-explicit-any
+type Item = Record<string, any>;
+type Folder = { id: string; name: string; parent_id: string | null };
+
 // ---------------------------------------------------------------------------
 // HTTP entry point
 // ---------------------------------------------------------------------------
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   if (!SPACE_CODE) return json({ error: "SPACE_CODE secret is not set on the server" }, 500);
-  if (!safeEqual(req.headers.get("x-space-code") ?? "", SPACE_CODE)) return json({ error: "Wrong space code" }, 401);
 
-  const path = new URL(req.url).pathname.replace(/^.*\/api/, "").replace(/\/+$/, "") || "/";
+  const path = new URL(req.url).pathname.replace(/^.*?\/api(?=\/|$)/, "").replace(/\/+$/, "") || "/";
   const parts = path.split("/").filter(Boolean);
+
+  // Claude connector (MCP). The space code is part of the URL.
+  if (parts[0] === "mcp") {
+    if (!safeEqual(decodeURIComponent(parts[1] ?? ""), SPACE_CODE)) return json({ error: "Wrong space code" }, 401);
+    return await handleMcp(req);
+  }
+
+  if (!safeEqual(req.headers.get("x-space-code") ?? "", SPACE_CODE)) return json({ error: "Wrong space code" }, 401);
   const body = ["POST", "PATCH"].includes(req.method) ? await req.json().catch(() => ({})) : {};
 
   try {
     if (req.method === "GET" && path === "/library") return json(await getLibrary());
+    if (req.method === "POST" && path === "/queue/scrape") return json(await queueScrape());
+    if (req.method === "POST" && path === "/import") return json(await importEntries(body));
 
     if (parts[0] === "items") {
       if (req.method === "POST" && parts.length === 1) return json(await createItem(body), 201);
@@ -95,7 +117,68 @@ async function getLibrary() {
   ]);
   if (folders.error) throw folders.error;
   if (items.error) throw items.error;
-  return { folders: folders.data, items: items.data };
+  return { folders: folders.data, items: items.data, ai: anthropic ? "claude-api" : "claude-app" };
+}
+
+async function allFolders(): Promise<Folder[]> {
+  const { data, error } = await db.from("folders").select("id,name,parent_id");
+  if (error) throw error;
+  return data ?? [];
+}
+
+function folderPath(folders: Folder[], id: string | null): string {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const out: string[] = [];
+  let cur = id ? byId.get(id) : undefined;
+  let guard = 0;
+  while (cur && guard++ < 30) { out.unshift(cur.name); cur = cur.parent_id ? byId.get(cur.parent_id) : undefined; }
+  return out.join(" › ");
+}
+
+const alnum = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9äöüß]/g, "");
+
+/** Find a folder for a path like "Recipes › Asian", "Recipes — Asian" or just "Asian". */
+function findFolder(folders: Folder[], path: string | null | undefined): Folder | null {
+  if (!path) return null;
+  const segs = path.split(/\s*(?:›|>|\/|—|–|\s-\s)\s*/).map((s) => s.trim()).filter(Boolean);
+  if (!segs.length) return null;
+  const same = (a: string, b: string) => {
+    const x = alnum(a), y = alnum(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    const [s, l] = x.length < y.length ? [x, y] : [y, x];
+    return s.length >= 5 && l.startsWith(s); // tolerate shortened names like "Salads, Veg & …"
+  };
+  // Full path match first, then by the last segment anywhere in the tree.
+  const full = folders.filter((f) => {
+    const p = folderPath(folders, f.id).split(" › ");
+    return p.length === segs.length && p.every((n, i) => same(n, segs[i]));
+  });
+  if (full.length) return full[0];
+  const last = segs[segs.length - 1];
+  const byName = folders.filter((f) => same(f.name, last));
+  if (byName.length === 1) return byName[0];
+  if (byName.length > 1 && segs.length > 1) {
+    const parent = byName.find((f) => f.parent_id && same(folders.find((p) => p.id === f.parent_id)?.name ?? "", segs[segs.length - 2]));
+    if (parent) return parent;
+  }
+  return byName[0] ?? null;
+}
+
+async function ensureFolderPath(folders: Folder[], path: string): Promise<Folder | null> {
+  const found = findFolder(folders, path);
+  if (found) return found;
+  const segs = path.split(/\s*(?:›|>|\/|—|–|\s-\s)\s*/).map((s) => s.trim()).filter(Boolean);
+  let parent: Folder | null = null;
+  for (let i = 0; i < segs.length; i++) {
+    const sub = segs.slice(0, i + 1).join(" › ");
+    const existing = findFolder(folders, sub);
+    if (existing && (i === 0 ? !existing.parent_id || segs.length === 1 : existing.parent_id === parent?.id)) { parent = existing; continue; }
+    const created: Folder = await createFolder({ name: segs[i], parent_id: parent?.id ?? null });
+    folders.push(created);
+    parent = created;
+  }
+  return parent;
 }
 
 async function createFolder(b: { name?: string; parent_id?: string | null }) {
@@ -119,8 +202,7 @@ async function updateFolder(id: string, b: { name?: string; parent_id?: string |
 }
 
 async function isDescendant(candidate: string, ancestor: string) {
-  const { data } = await db.from("folders").select("id,parent_id");
-  const parent = new Map((data ?? []).map((f) => [f.id, f.parent_id]));
+  const parent = new Map((await allFolders()).map((f) => [f.id, f.parent_id]));
   let cur: string | null = candidate;
   while (cur) {
     if (cur === ancestor) return true;
@@ -147,6 +229,12 @@ async function createItem(b: { url?: string; text?: string; folder_id?: string |
   const url = cleanUrl(match[0]);
   const ig = instagramCode(url);
 
+  // Already saved? Return the existing entry instead of a duplicate.
+  const dup = ig
+    ? await db.from("items").select("*").eq("ig_code", ig.code).limit(1)
+    : await db.from("items").select("*").eq("url", url).limit(1);
+  if (dup.data?.length) return { ...dup.data[0], duplicate: true };
+
   const { data, error } = await db.from("items").insert({
     url,
     source: ig ? "instagram" : "web",
@@ -155,16 +243,17 @@ async function createItem(b: { url?: string; text?: string; folder_id?: string |
     auto_filed: !b.folder_id,
     note: (b.note ?? "").slice(0, 2000),
     caption: b.caption ?? null,
-    status: "processing",
+    status: "pending",
   }).select().single();
   if (error) throw error;
 
-  runInBackground(processItem(data.id, b.caption ?? null));
+  // Fetching caption and cover is free; the AI step follows in the Claude app (or via the Claude API if set up).
+  runInBackground(gather(data.id, b.caption ?? null).then((ok) => { if (ok && anthropic) return analyseWithClaudeApi(data.id); }));
   return data;
 }
 
 async function updateItem(id: string, b: Record<string, unknown>) {
-  const allowed = ["folder_id", "title", "note", "caption", "recipe", "places", "tips", "summary", "chef"];
+  const allowed = ["folder_id", "title", "note", "caption", "recipe", "places", "tips", "summary", "chef", "tags"];
   const patch: Record<string, unknown> = {};
   for (const k of allowed) if (k in b) patch[k] = b[k];
   if ("folder_id" in patch) { patch.folder_id = patch.folder_id || null; patch.auto_filed = false; }
@@ -183,21 +272,68 @@ async function deleteItem(id: string) {
 
 async function reprocess(id: string, b: { caption?: string }) {
   const { data, error } = await db.from("items")
-    .update({ status: "processing", error: null, ...(b.caption ? { caption: b.caption } : {}) })
+    .update({ status: "pending", error: null, ...(b.caption ? { caption: b.caption } : {}) })
     .eq("id", id).select().single();
   if (error) throw error;
-  runInBackground(processItem(id, b.caption ?? null));
+  if (b.caption) {
+    // Pasted caption: nothing to fetch, ready for the AI step right away.
+    await db.from("items").update({ status: "waiting_ai" }).eq("id", id);
+    if (anthropic) runInBackground(analyseWithClaudeApi(id));
+    return { ...data, status: anthropic ? "processing" : "waiting_ai" };
+  }
+  runInBackground(gather(id, null).then((ok) => { if (ok && anthropic) return analyseWithClaudeApi(id); }));
   return data;
 }
 
 function runInBackground(p: Promise<unknown>) {
   // deno-lint-ignore no-explicit-any
   const rt = (globalThis as any).EdgeRuntime;
-  if (rt?.waitUntil) rt.waitUntil(p);
+  if (rt?.waitUntil) rt.waitUntil(p.catch((e) => console.error("background task failed", e)));
 }
 
 // ---------------------------------------------------------------------------
-// Extraction pipeline
+// Instagram data export import
+// ---------------------------------------------------------------------------
+async function importEntries(b: { entries?: { url?: string; collection?: string | null }[] }) {
+  const entries = (b.entries ?? []).slice(0, 500);
+  const folders = await allFolders();
+  const { data: existing } = await db.from("items").select("ig_code,url");
+  const seen = new Set((existing ?? []).map((i) => i.ig_code || i.url));
+  const folderFor = new Map<string, string | null>();
+  const rows: Item[] = [];
+  let skipped = 0;
+  for (const e of entries) {
+    const url = e.url ? cleanUrl(e.url) : null;
+    if (!url) { skipped++; continue; }
+    const ig = instagramCode(url);
+    const key = ig?.code ?? url;
+    if (seen.has(key)) { skipped++; continue; }
+    seen.add(key);
+    let folderId: string | null = null;
+    const col = (e.collection ?? "").trim();
+    if (col) {
+      if (!folderFor.has(col)) folderFor.set(col, (await ensureFolderPath(folders, col))?.id ?? null);
+      folderId = folderFor.get(col) ?? null;
+    }
+    rows.push({ url, source: ig ? "instagram" : "web", ig_code: ig?.code ?? null, folder_id: folderId, auto_filed: !folderId, status: "pending" });
+  }
+  for (let i = 0; i < rows.length; i += 100) {
+    const { error } = await db.from("items").insert(rows.slice(i, i + 100));
+    if (error) throw error;
+  }
+  return { imported: rows.length, skipped, folders_created: folders.length };
+}
+
+/** Fetch captions + covers for a few imported posts. Free; the app calls this in a loop. */
+async function queueScrape() {
+  const { data } = await db.from("items").select("id").eq("status", "pending").order("created_at").limit(5);
+  for (const it of data ?? []) await gather(it.id, null);
+  const { count } = await db.from("items").select("id", { count: "exact", head: true }).eq("status", "pending");
+  return { done: (data ?? []).length, remaining: count ?? 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Gathering (free): caption, author, cover picture
 // ---------------------------------------------------------------------------
 function cleanUrl(u: string) {
   try {
@@ -312,7 +448,7 @@ function findRecipe(node: any): unknown {
 }
 
 async function storeCover(itemId: string, imageUrl: string | null) {
-  if (!imageUrl) return { path: null as string | null, bytes: null as Uint8Array | null, type: null as string | null };
+  if (!imageUrl) return null;
   try {
     const r = await fetch(imageUrl, { headers: { "user-agent": UA } });
     if (!r.ok) throw new Error(`cover HTTP ${r.status}`);
@@ -323,198 +459,384 @@ async function storeCover(itemId: string, imageUrl: string | null) {
     const path = `${itemId}-${crypto.randomUUID()}.${ext}`;
     const up = await db.storage.from(BUCKET).upload(path, bytes, { contentType: type, upsert: true });
     if (up.error) throw up.error;
-    return { path, bytes, type };
+    return path;
   } catch (e) {
     console.warn("cover store failed", e);
-    return { path: null, bytes: null, type: null };
+    return null;
   }
 }
 
-// --- What Claude extracts ---------------------------------------------------
-const Extraction = z.object({
-  title: z.string().describe("Short, useful title, e.g. 'Crispy chili garlic noodles' or 'Don Julio – parrilla in Palermo'"),
-  summary: z.string().describe("One or two sentences on what this post is about"),
-  content_type: z.enum(["recipe", "places", "tips", "other"]),
-  language: z.string().describe("Language of the original caption, e.g. 'en', 'de', 'es'"),
-  recipe: z.object({
-    servings: z.string().nullable(),
-    total_time: z.string().nullable(),
-    ingredients: z.array(z.object({
-      quantity: z.string().nullable().describe("Amount in metric units, e.g. '200 g', '2 EL', '250 ml' (convert cups/oz/°F)"),
-      item: z.string(),
-      group: z.string().nullable().describe("Sub-heading such as 'Sauce', if the recipe has sections"),
-    })),
-    steps: z.array(z.string()),
-    notes: z.string().nullable(),
-    complete: z.boolean().describe("False if the caption only hints at the recipe (e.g. 'recipe in bio', spoken in the video)"),
-  }).nullable().describe("Only when the post contains an actual recipe"),
-  places: z.array(z.object({
-    name: z.string(),
-    city: z.string().nullable(),
-    area: z.string().nullable().describe("Neighbourhood or address if given"),
-    kind: z.string().nullable().describe("e.g. restaurant, café, bar, hotel, sight"),
-    note: z.string().nullable().describe("What to order / why it is recommended"),
-  })).describe("Restaurants, shops, hotels or sights recommended in the post; empty if none"),
-  tips: z.array(z.string()).describe("Key practical tips (travel, design, fashion…); empty if none"),
-  tags: z.array(z.string()).describe("3-6 lowercase search keywords in German, e.g. 'pasta', 'vegetarisch', 'buenos aires'"),
-  suggested_folder_id: z.string().nullable().describe("id of the best matching existing folder, or null if none fits"),
-  chef: z.object({
-    verdict: z.string().describe("2-3 ehrliche Sätze als Küchenchef: Was taugt das Rezept, was ist das Besondere, wo hakt es?"),
-    refinement: z.enum(["raffiniert", "solide", "eher langweilig"]),
-    difficulty: z.enum(["einfach", "mittel", "aufwendig"]),
-    active_time: z.string().nullable().describe("Aktive Arbeitszeit, z. B. '25 Min.'"),
-    course: z.enum(["Vorspeise", "Suppe", "Zwischengang", "Hauptgang", "Beilage", "Dessert", "Snack", "Frühstück", "Getränk"]),
-    upgrades: z.array(z.string()).describe("2-4 konkrete Verfeinerungen auf Restaurant-Niveau, machbar in einer Haushaltsküche, gern premium"),
-    local_seasonal: z.array(z.object({
-      ingredient: z.string(),
-      suggestion: z.string().describe("Regionale/saisonale Alternative oder Bezugsquelle in der Region, z. B. 'Lavanttaler Saibling statt Zuchtlachs'"),
-    })).describe("Regionale und saisonale Alternativen für die Region des Nutzers; leer wenn nicht sinnvoll"),
-    in_season_now: z.boolean().describe("Passen die Hauptzutaten zur aktuellen Saison in der Region?"),
-    season_note: z.string().describe("Wann das Gericht am besten passt, z. B. 'Ideal Mai bis Juli, wenn es Spargel aus der Region gibt'"),
-    prep_ahead: z.array(z.object({
-      what: z.string(),
-      when: z.string().describe("z. B. 'bis 2 Tage vorher', 'am Morgen'"),
-      how: z.string().nullable().describe("Lagerung bis dahin"),
-    })).describe("Was sich vorbereiten lässt"),
-    storage_safety: z.array(z.string()).describe("Lagerung und Lebensmittelsicherheit, z. B. Fisch für Rohverzehr vorher einfrieren; leer wenn nichts Relevantes"),
-    leftovers: z.array(z.string()).describe("Verwertung von Resten, z. B. übriges Eiweiß"),
-    warnings: z.array(z.string()).describe("Ehrliche Warnungen: zu aufwendig, nicht saisonal, riskant – jeweils mit Alternative; leer wenn keine"),
-    pairing: z.string().nullable().describe("Getränkebegleitung, bevorzugt österreichisch, z. B. 'Grüner Veltliner Smaragd aus der Wachau'"),
-  }).nullable().describe("Nur wenn recipe nicht null ist: Auswertung durch den Küchenchef"),
-});
-
-const CHEF_LOCATION = Deno.env.get("CHEF_LOCATION") ?? "Wolfsberg, Kärnten (Österreich)";
-
-const SYSTEM = `You turn saved social-media posts and web pages into clean, structured notes for a private personal library of a German-speaking couple.
-Work only from the provided caption/page text and image. Never invent ingredients, amounts, steps or places that are not there.
-Write title, summary, recipe, tips and tags in German. Convert recipe amounts to metric units (g, ml, EL, TL, °C) and keep the meaning exact; if amounts are missing, leave quantity null.
-If the recipe is only hinted at (e.g. "recipe in bio", "full recipe in the video"), extract whatever is present and set complete=false.
-For suggested_folder_id choose from the provided folder list (use the most specific matching folder); return null if nothing fits well.
-
-When the post contains a recipe, also fill "chef" as the couple's personal Küchenchef: a restaurant chef who keeps the effort doable in a normal home kitchen.
-The Küchenchef's standards: refined, nothing boring; local and seasonal products, happily a bit premium; as much as possible prepared ahead.
-The couple usually cooks in ${CHEF_LOCATION}: suggest regional products and sources from there (e.g. Lavanttal, Kärnten, Austria).
-Be honest when something is too elaborate, out of season or risky, and always give an alternative. Keep the chef's suggestions clearly separate from the original recipe: the recipe stays as published, ideas go into "chef".
-Write "chef" in German, compact and concrete. For posts without a recipe, set chef to null.`;
-
-async function processItem(id: string, pastedCaption: string | null) {
+/** Fetch caption, author and cover. Returns true when there is text to analyse. */
+async function gather(id: string, pastedCaption: string | null): Promise<boolean> {
+  const { data: item, error } = await db.from("items").select("*").eq("id", id).single();
+  if (error) throw error;
+  await db.from("items").update({ status: "gathering" }).eq("id", id);
   try {
-    const { data: item, error } = await db.from("items").select("*").eq("id", id).single();
-    if (error) throw error;
-
     const scraped: Scraped = item.source === "instagram"
       ? await scrapeInstagram(item.ig_code)
       : await scrapeWeb(item.url).catch(() => ({ title: null, author: null, caption: null, image: null, jsonLdRecipe: null }));
-
     const caption = pastedCaption ?? item.caption ?? scraped.caption;
-
     let cover_path = item.cover_path;
-    let coverBytes: Uint8Array | null = null;
-    let coverType: string | null = null;
-    if (!cover_path || scraped.image) {
-      const c = await storeCover(id, scraped.image);
-      if (c.path) {
-        if (cover_path) await db.storage.from(BUCKET).remove([cover_path]);
-        cover_path = c.path; coverBytes = c.bytes; coverType = c.type;
-      }
+    const fresh = await storeCover(id, scraped.image);
+    if (fresh) {
+      if (cover_path) await db.storage.from(BUCKET).remove([cover_path]);
+      cover_path = fresh;
     }
-
-    const base: Record<string, unknown> = {
+    const hasText = !!caption || !!scraped.jsonLdRecipe;
+    await db.from("items").update({
       caption,
       author: scraped.author ?? item.author,
       cover_path,
       title: item.title ?? scraped.title ?? null,
-    };
+      extra: scraped.jsonLdRecipe ? { jsonld_recipe: scraped.jsonLdRecipe } : item.extra ?? null,
+      status: hasText ? "waiting_ai" : "needs_caption",
+      error: hasText ? null : "Couldn't read the caption automatically. Paste it in to extract the recipe or tips.",
+    }).eq("id", id);
+    return hasText;
+  } catch (e) {
+    await db.from("items").update({ status: "error", error: e instanceof Error ? e.message : String(e) }).eq("id", id);
+    return false;
+  }
+}
 
-    if (!caption && !scraped.jsonLdRecipe) {
-      await db.from("items").update({
-        ...base,
-        status: "needs_caption",
-        error: "Couldn't read the caption automatically. Paste it in to extract the recipe or tips.",
-      }).eq("id", id);
-      return;
-    }
+// ---------------------------------------------------------------------------
+// Analysis: shared instructions and saving results
+// ---------------------------------------------------------------------------
+const today = () => new Date().toLocaleDateString("de-AT", { timeZone: "Europe/Vienna", day: "numeric", month: "long", year: "numeric" });
 
-    if (!anthropic) {
-      await db.from("items").update({ ...base, status: "ready", error: "ANTHROPIC_API_KEY not set – saved without extraction." }).eq("id", id);
-      return;
-    }
+const RULES = `Regeln:
+- Arbeite nur mit dem gegebenen Text. Erfinde keine Zutaten, Mengen, Schritte oder Orte.
+- Schreibe Titel, Zusammenfassung, Rezept, Tipps und Tags auf Deutsch. Rechne Mengen in metrische Einheiten um (g, ml, EL, TL, °C). Fehlt eine Menge, setze quantity auf null.
+- Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false.
+- Wähle für folder den passendsten Ordner aus der Liste (den genauesten Unterordner) und schreib den Pfad exakt wie in der Liste. Passt keiner, leer lassen.
+- Bei Rezepten füllst du "chef" als persönlicher Küchenchef des Paares: ein Restaurantkoch, dessen Ideen in einer normalen Haushaltsküche machbar bleiben. Standards: raffiniert, nichts Langweiliges; lokale und saisonale Produkte, gern etwas premium; möglichst viel vorbereitbar. Das Paar kocht meist in ${CHEF_LOCATION}: nenne regionale Produkte und Bezugsquellen von dort. Sag ehrlich, wenn etwas zu aufwendig, nicht saisonal oder riskant ist, immer mit Alternative. Das Originalrezept bleibt unverändert, Ideen kommen nur in "chef".
+- Ohne Rezept: recipe und chef sind null.`;
 
-    const { data: folders } = await db.from("folders").select("id,name,parent_id");
-    const folderList = describeFolders(folders ?? []);
+function postText(item: Item, folders: Folder[], maxCaption: number) {
+  const jsonld = item.extra?.jsonld_recipe ? `Strukturierte Rezeptdaten der Seite:\n${JSON.stringify(item.extra.jsonld_recipe).slice(0, maxCaption)}` : "";
+  return [
+    `Quelle: ${item.source === "instagram" ? "Instagram-Beitrag" : "Webseite"} – ${item.url}`,
+    item.author ? `Autor: ${item.author}` : "",
+    item.note ? `Notiz des Paares: ${item.note}` : "",
+    jsonld,
+    `Text des Beitrags:\n${String(item.caption ?? "").slice(0, maxCaption)}`,
+  ].filter(Boolean).join("\n");
+}
 
-    const content: Anthropic.ContentBlockParam[] = [];
-    if (coverBytes && coverType && /image\/(jpeg|png|webp|gif)/.test(coverType) && coverBytes.length < 4_500_000) {
-      content.push({
-        type: "image",
-        source: { type: "base64", media_type: coverType as "image/jpeg", data: toBase64(coverBytes) },
-      });
-    }
-    content.push({
-      type: "text",
-      text: [
-        `Source: ${item.source === "instagram" ? "Instagram post" : "Web page"} – ${item.url}`,
-        scraped.author ? `Author: ${scraped.author}` : "",
-        item.note ? `Note from the person who saved it: ${item.note}` : "",
-        `Today: ${new Date().toLocaleDateString("de-AT", { timeZone: "Europe/Vienna", day: "numeric", month: "long", year: "numeric" })}`,
-        `Existing folders (id: path):\n${folderList || "(none yet)"}`,
-        scraped.jsonLdRecipe ? `Structured recipe data from the page (schema.org):\n${JSON.stringify(scraped.jsonLdRecipe).slice(0, 15000)}` : "",
-        `Caption / page text:\n${(caption ?? "").slice(0, 15000)}`,
-      ].filter(Boolean).join("\n\n"),
-    });
+function folderList(folders: Folder[]) {
+  return folders.map((f) => "- " + folderPath(folders, f.id)).sort().join("\n");
+}
 
+const str = (v: unknown, max = 2000) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+const strs = (v: unknown, n = 12) => arr(v).map((x) => str(x, 600)).filter((x): x is string => !!x).slice(0, n);
+const oneOf = <T extends string>(v: unknown, opts: readonly T[], d: T | null = null) => (opts as readonly string[]).includes(v as string) ? v as T : d;
+
+const COURSES = ["Vorspeise", "Suppe", "Zwischengang", "Hauptgang", "Beilage", "Dessert", "Snack", "Frühstück", "Getränk"] as const;
+
+/** Bring Claude's answer (connector or API) into the stored shape. */
+function normalize(x: Item) {
+  const r = x.recipe && typeof x.recipe === "object" ? x.recipe : null;
+  const recipe = r ? {
+    servings: str(r.servings, 40), total_time: str(r.total_time, 40), notes: str(r.notes),
+    complete: r.complete !== false,
+    ingredients: arr(r.ingredients).map((i: Item) => typeof i === "string"
+      ? { quantity: null, item: i, group: null }
+      : { quantity: str(i?.quantity, 60), item: str(i?.item, 300) ?? "", group: str(i?.group, 80) }).filter((i) => i.item).slice(0, 80),
+    steps: strs(r.steps, 60),
+  } : null;
+  const c = recipe && x.chef && typeof x.chef === "object" ? x.chef : null;
+  const chef = c ? {
+    verdict: str(c.verdict) ?? "",
+    refinement: oneOf(c.refinement, ["raffiniert", "solide", "eher langweilig"] as const, "solide"),
+    difficulty: oneOf(c.difficulty, ["einfach", "mittel", "aufwendig"] as const, "mittel"),
+    active_time: str(c.active_time, 40),
+    course: oneOf(c.course, COURSES, "Hauptgang"),
+    upgrades: strs(c.upgrades, 5),
+    local_seasonal: arr(c.local_seasonal).map((l: Item) => ({ ingredient: str(l?.ingredient, 120) ?? "", suggestion: str(l?.suggestion, 400) ?? "" })).filter((l) => l.ingredient && l.suggestion).slice(0, 5),
+    in_season_now: c.in_season_now !== false,
+    season_note: str(c.season_note, 400) ?? "",
+    prep_ahead: arr(c.prep_ahead).map((p: Item) => ({ what: str(p?.what, 300) ?? "", when: str(p?.when, 80) ?? "", how: str(p?.how, 200) })).filter((p) => p.what).slice(0, 6),
+    storage_safety: strs(c.storage_safety, 5), leftovers: strs(c.leftovers, 5), warnings: strs(c.warnings, 5),
+    pairing: str(c.pairing, 300),
+  } : null;
+  return {
+    title: str(x.title, 140),
+    summary: str(x.summary, 600),
+    content_type: oneOf(x.content_type, ["recipe", "places", "tips", "other"] as const, recipe ? "recipe" : "other"),
+    folder: str(x.folder ?? x.folder_path, 200),
+    tags: strs(x.tags, 8).map((t) => t.toLowerCase()),
+    recipe,
+    places: arr(x.places).map((p: Item) => ({ name: str(p?.name, 120) ?? "", city: str(p?.city, 80), area: str(p?.area, 120), kind: str(p?.kind, 60), note: str(p?.note, 400) })).filter((p) => p.name).slice(0, 30),
+    tips: strs(x.tips, 15),
+    chef,
+  };
+}
+
+async function applyAnalysis(id: string, raw: Item, opts: { forceFolder?: boolean } = {}) {
+  const { data: item, error } = await db.from("items").select("*").eq("id", id).single();
+  if (error) throw error;
+  const x = normalize(raw);
+  const folders = await allFolders();
+  const folder = x.folder ? findFolder(folders, x.folder) : null;
+  const tags = x.chef ? Array.from(new Set([...x.tags, (x.chef.course ?? "hauptgang").toLowerCase()])) : x.tags;
+  const patch: Item = {
+    title: x.title ?? item.title,
+    summary: x.summary,
+    content_type: x.content_type,
+    recipe: x.recipe,
+    places: x.places,
+    tips: x.tips,
+    tags,
+    chef: x.chef,
+    status: "ready",
+    error: x.recipe && !x.recipe.complete ? "The recipe seems incomplete in the caption (maybe spoken in the video). You can add the missing parts by editing." : null,
+  };
+  if (folder && (opts.forceFolder || (item.auto_filed && !item.folder_id))) { patch.folder_id = folder.id; patch.auto_filed = !opts.forceFolder; }
+  const { data, error: e2 } = await db.from("items").update(patch).eq("id", id).select().single();
+  if (e2) throw e2;
+  return { item: data, folder: folder ? folderPath(folders, folder.id) : null };
+}
+
+// --- Optional, paid: server-side analysis with the Claude API ------------------
+const Extraction = z.object({
+  title: z.string(),
+  summary: z.string(),
+  content_type: z.enum(["recipe", "places", "tips", "other"]),
+  folder: z.string().nullable(),
+  tags: z.array(z.string()),
+  recipe: z.object({
+    servings: z.string().nullable(), total_time: z.string().nullable(), notes: z.string().nullable(), complete: z.boolean(),
+    ingredients: z.array(z.object({ quantity: z.string().nullable(), item: z.string(), group: z.string().nullable() })),
+    steps: z.array(z.string()),
+  }).nullable(),
+  places: z.array(z.object({ name: z.string(), city: z.string().nullable(), area: z.string().nullable(), kind: z.string().nullable(), note: z.string().nullable() })),
+  tips: z.array(z.string()),
+  chef: z.object({
+    verdict: z.string(), refinement: z.enum(["raffiniert", "solide", "eher langweilig"]), difficulty: z.enum(["einfach", "mittel", "aufwendig"]),
+    active_time: z.string().nullable(), course: z.enum(COURSES), upgrades: z.array(z.string()),
+    local_seasonal: z.array(z.object({ ingredient: z.string(), suggestion: z.string() })),
+    in_season_now: z.boolean(), season_note: z.string(),
+    prep_ahead: z.array(z.object({ what: z.string(), when: z.string(), how: z.string().nullable() })),
+    storage_safety: z.array(z.string()), leftovers: z.array(z.string()), warnings: z.array(z.string()), pairing: z.string().nullable(),
+  }).nullable(),
+});
+
+async function analyseWithClaudeApi(id: string) {
+  if (!anthropic) return;
+  try {
+    await db.from("items").update({ status: "processing" }).eq("id", id);
+    const { data: item } = await db.from("items").select("*").eq("id", id).single();
+    const folders = await allFolders();
     const response = await anthropic.messages.parse({
       model: MODEL,
       max_tokens: 16000,
-      system: SYSTEM,
-      // "medium" leaves room for the Küchenchef's judgement (seasonality, upgrades) at about the same price.
+      system: `Du ordnest gespeicherte Instagram-Beiträge und Webseiten für die private Library eines Paares.\n${RULES}`,
       output_config: { effort: "medium", format: zodOutputFormat(Extraction) },
-      messages: [{ role: "user", content }],
+      messages: [{ role: "user", content: `Heute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` }],
     });
-
     if (response.stop_reason === "refusal") throw new Error("The AI declined to process this post.");
     if (response.stop_reason === "max_tokens") throw new Error("The post was too long to process.");
-    const x = response.parsed_output;
-    if (!x) throw new Error("Could not read the AI's answer.");
-
-    const validFolder = x.suggested_folder_id && (folders ?? []).some((f) => f.id === x.suggested_folder_id)
-      ? x.suggested_folder_id : null;
-
-    await db.from("items").update({
-      ...base,
-      title: item.title ?? x.title,
-      summary: x.summary,
-      content_type: x.content_type,
-      recipe: x.recipe,
-      places: x.places,
-      tips: x.tips,
-      tags: x.recipe && x.chef ? Array.from(new Set([...x.tags, x.chef.course.toLowerCase()])) : x.tags,
-      chef: x.recipe ? x.chef : null,
-      ...(item.auto_filed && !item.folder_id && validFolder ? { folder_id: validFolder } : {}),
-      status: "ready",
-      error: x.recipe && !x.recipe.complete ? "The recipe seems incomplete in the caption (maybe spoken in the video). You can add the missing parts by editing." : null,
-    }).eq("id", id);
+    if (!response.parsed_output) throw new Error("Could not read the AI's answer.");
+    await applyAnalysis(id, response.parsed_output as Item);
   } catch (e) {
-    console.error("process failed", e);
     let msg = e instanceof Error ? e.message : String(e);
     if (e instanceof Anthropic.AuthenticationError) msg = "Claude API key is invalid.";
     else if (e instanceof Anthropic.RateLimitError) msg = "Claude API is busy – try again in a minute.";
     else if (e instanceof Anthropic.APIError) msg = `Claude API error: ${e.message}`;
-    await db.from("items").update({ status: "error", error: msg }).eq("id", id);
+    await db.from("items").update({ status: "waiting_ai", error: msg }).eq("id", id);
   }
 }
 
-function describeFolders(folders: { id: string; name: string; parent_id: string | null }[]) {
-  const byId = new Map(folders.map((f) => [f.id, f]));
-  const pathOf = (f: { name: string; parent_id: string | null }): string => {
-    const parent = f.parent_id ? byId.get(f.parent_id) : null;
-    return parent ? `${pathOf(parent)} › ${f.name}` : f.name;
-  };
-  return folders.map((f) => `${f.id}: ${pathOf(f)}`).sort((a, b) => a.split(": ")[1].localeCompare(b.split(": ")[1])).join("\n");
+// ---------------------------------------------------------------------------
+// Search: find the relevant saved posts (free keyword search, used by the connector)
+// ---------------------------------------------------------------------------
+const STOP = new Set(("der die das den dem des ein eine einer eines einem einen und oder aber mit ohne für von vom zum zur zu im in am an auf aus bei nach was wie wo wer welche welcher welches gibt es ist sind war haben hat habe ich wir uns unser unsere mir mich du dein kann können soll sollen machen mache mal noch schon auch nicht kein keine bitte gerne etwas the a an and or of to in on for with what which how is are do we our my me you can").split(" "));
+
+function tokens(q: string) {
+  return q.toLowerCase().split(/[^a-z0-9äöüßéèáàñ]+/).filter((t) => t.length >= 3 && !STOP.has(t));
 }
 
-function toBase64(bytes: Uint8Array) {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+function searchText(i: Item, folders: Folder[]) {
+  const r = i.recipe ?? {};
+  const c = i.chef ?? {};
+  return {
+    strong: [i.title, (i.tags ?? []).join(" ")].join(" ").toLowerCase(),
+    medium: [folderPath(folders, i.folder_id), arr(r.ingredients).map((x: Item) => x.item).join(" "),
+      arr(i.places).map((p: Item) => [p.name, p.city, p.area, p.kind].join(" ")).join(" "), c.course, c.difficulty].join(" ").toLowerCase(),
+    weak: [i.summary, i.caption, i.note, i.author, strs(i.tips).join(" "), strs(r.steps).join(" "), c.verdict, strs(c.upgrades).join(" ")].join(" ").toLowerCase(),
+  };
+}
+
+function rank(items: Item[], folders: Folder[], q: string, limit: number) {
+  const ts = tokens(q);
+  const stems = ts.map((t) => t.length > 5 ? t.slice(0, t.length - 2) : t);
+  const scored = items.map((i) => {
+    const s = searchText(i, folders);
+    let score = 0;
+    for (const t of stems) {
+      if (s.strong.includes(t)) score += 5;
+      if (s.medium.includes(t)) score += 3;
+      if (s.weak.includes(t)) score += 1;
+    }
+    return { i, score };
+  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((x) => x.i);
+}
+
+function condensed(i: Item, folders: Folder[], max: number) {
+  const r = i.recipe;
+  const c = i.chef;
+  const lines = [
+    `${i.title ?? i.url} (Ordner: ${folderPath(folders, i.folder_id) || "Inbox"})`,
+    i.summary ?? "",
+    r ? `Zutaten: ${arr(r.ingredients).map((x: Item) => [x.quantity, x.item].filter(Boolean).join(" ")).join(", ")}` : "",
+    r ? `Schritte: ${strs(r.steps).join(" / ")}` : "",
+    r && (r.servings || r.total_time) ? `Portionen/Zeit: ${[r.servings, r.total_time].filter(Boolean).join(", ")}` : "",
+    c ? `Küchenchef: ${c.verdict} Aufwand ${c.difficulty}, ${c.course}. Verfeinern: ${strs(c.upgrades).join("; ")}. Saison: ${c.season_note}` : "",
+    arr(i.places).length ? `Orte: ${arr(i.places).map((p: Item) => [p.name, p.area, p.city, p.note].filter(Boolean).join(", ")).join(" | ")}` : "",
+    strs(i.tips).length ? `Tipps: ${strs(i.tips).join("; ")}` : "",
+    i.note ? `Unsere Notiz: ${i.note}` : "",
+    !r && !arr(i.places).length && i.caption ? `Text: ${String(i.caption).slice(0, 400)}` : "",
+  ].filter(Boolean).join("\n");
+  return lines.slice(0, max);
+}
+
+// ---------------------------------------------------------------------------
+// Claude connector (MCP over HTTP, JSON responses) – uses your claude.ai plan, no API costs
+// ---------------------------------------------------------------------------
+const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+const MCP_INSTRUCTIONS = `Das ist die gemeinsame Library eines Paares: gespeicherte Instagram-Beiträge und Webseiten (Rezepte, Reisen, Interior, Mode, Sport u. a.) in Ordnern.
+Antworte auf Deutsch. Für Fragen: erst search_library, dann get_item für Details. Nenne die Titel, auf die du dich beziehst.
+Zum Auswerten offener Beiträge: list_open_items, dann pro Beitrag save_analysis. Arbeite nur mit dem Text des Beitrags, erfinde nichts.
+${RULES}`;
+
+const ANALYSIS_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string", description: "id des Beitrags" },
+    title: { type: "string" }, summary: { type: "string" },
+    content_type: { type: "string", enum: ["recipe", "places", "tips", "other"] },
+    folder: { type: "string", description: "Ordnerpfad wie in list_folders, z. B. 'Recipes › Asian'" },
+    tags: { type: "array", items: { type: "string" } },
+    recipe: { type: ["object", "null"], description: "{servings, total_time, complete, notes, ingredients:[{quantity,item,group}], steps:[...]}" },
+    places: { type: "array", items: { type: "object" }, description: "[{name, city, area, kind, note}]" },
+    tips: { type: "array", items: { type: "string" } },
+    chef: { type: ["object", "null"], description: "Küchenchef-Auswertung: {verdict, refinement (raffiniert|solide|eher langweilig), difficulty (einfach|mittel|aufwendig), active_time, course, upgrades[], local_seasonal[{ingredient,suggestion}], in_season_now, season_note, prep_ahead[{what,when,how}], storage_safety[], leftovers[], warnings[], pairing}" },
+  },
+  required: ["id", "title", "content_type"],
+};
+
+const MCP_TOOLS = [
+  { name: "search_library", description: "Durchsucht alle gespeicherten Beiträge (Titel, Zutaten, Orte, Tipps, Notizen, Captions). Gibt die besten Treffer mit Kurzinfo zurück.",
+    inputSchema: { type: "object", properties: { query: { type: "string" }, limit: { type: "number", description: "max. Treffer, Standard 10" } }, required: ["query"] },
+    annotations: { readOnlyHint: true } },
+  { name: "get_item", description: "Alle Details eines gespeicherten Beitrags: Rezept, Küchenchef-Auswertung, Orte, Tipps, Caption, Link.",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, annotations: { readOnlyHint: true } },
+  { name: "list_folders", description: "Alle Ordner als Pfade mit Anzahl der Beiträge.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } },
+  { name: "list_items_in_folder", description: "Beiträge in einem Ordner (inkl. Unterordner).",
+    inputSchema: { type: "object", properties: { folder: { type: "string" } }, required: ["folder"] }, annotations: { readOnlyHint: true } },
+  { name: "list_open_items", description: "Beiträge, die noch nicht ausgewertet sind, mit ihrem Text – zum Auswerten mit save_analysis.",
+    inputSchema: { type: "object", properties: { limit: { type: "number", description: "Standard 5" } } }, annotations: { readOnlyHint: true } },
+  { name: "save_analysis", description: "Speichert deine Auswertung eines Beitrags (Titel, Zusammenfassung, Ordner, Rezept auf Deutsch & metrisch, Küchenchef-Auswertung, Orte, Tipps).",
+    inputSchema: ANALYSIS_SCHEMA },
+  { name: "move_item", description: "Verschiebt einen Beitrag in einen Ordner (Pfad). Existiert der Ordner nicht, wird er angelegt.",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, folder: { type: "string" } }, required: ["id", "folder"] } },
+  { name: "create_folder", description: "Legt einen Ordner an, z. B. 'Recipes › Austrian'.",
+    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
+];
+
+async function mcpCall(name: string, a: Item) {
+  const folders = await allFolders();
+  const brief = (i: Item) => ({ id: i.id, title: i.title, folder: folderPath(folders, i.folder_id) || "Inbox", type: i.content_type, summary: i.summary, url: i.url, status: i.status });
+  switch (name) {
+    case "search_library": {
+      const { data } = await db.from("items").select("*");
+      return rank(data ?? [], folders, String(a.query ?? ""), Math.min(Number(a.limit) || 10, 30)).map((i) => ({ ...brief(i), details: condensed(i, folders, 900) }));
+    }
+    case "get_item": {
+      const { data, error } = await db.from("items").select("*").eq("id", a.id).single();
+      if (error) throw new Error("Beitrag nicht gefunden");
+      return { ...data, folder: folderPath(folders, data.folder_id) || "Inbox", caption: String(data.caption ?? "").slice(0, 8000), extra: undefined };
+    }
+    case "list_folders": {
+      const { data } = await db.from("items").select("folder_id");
+      const counts = new Map<string, number>();
+      (data ?? []).forEach((i) => counts.set(i.folder_id, (counts.get(i.folder_id) ?? 0) + 1));
+      return folders.map((f) => ({ id: f.id, path: folderPath(folders, f.id), items: counts.get(f.id) ?? 0 })).sort((x, y) => x.path.localeCompare(y.path));
+    }
+    case "list_items_in_folder": {
+      const f = findFolder(folders, String(a.folder ?? ""));
+      if (!f) throw new Error("Ordner nicht gefunden");
+      const ids = new Set([f.id]);
+      let grew = true;
+      while (grew) { grew = false; folders.forEach((x) => { if (x.parent_id && ids.has(x.parent_id) && !ids.has(x.id)) { ids.add(x.id); grew = true; } }); }
+      const { data } = await db.from("items").select("*").in("folder_id", [...ids]);
+      return (data ?? []).map(brief);
+    }
+    case "list_open_items": {
+      const limit = Math.min(Number(a.limit) || 5, 10);
+      const { data } = await db.from("items").select("*").in("status", ["waiting_ai", "pending"]).order("created_at").limit(limit);
+      const out = [];
+      for (const it of data ?? []) {
+        let item = it;
+        if (item.status === "pending") { await gather(item.id, null); item = (await db.from("items").select("*").eq("id", item.id).single()).data ?? item; }
+        out.push({ id: item.id, url: item.url, folder: folderPath(folders, item.folder_id) || "Inbox", author: item.author, note: item.note, text: String(item.caption ?? "").slice(0, 6000), status: item.status });
+      }
+      return { today: today(), folders: folderList(folders), items: out };
+    }
+    case "save_analysis": {
+      if (!a.id) throw new Error("id fehlt");
+      const { item, folder } = await applyAnalysis(String(a.id), a, { forceFolder: !!a.folder });
+      return { ok: true, title: item.title, folder };
+    }
+    case "move_item": {
+      const f = await ensureFolderPath(folders, String(a.folder ?? ""));
+      if (!f) throw new Error("Ordner fehlt");
+      await db.from("items").update({ folder_id: f.id, auto_filed: false }).eq("id", a.id);
+      return { ok: true, folder: folderPath(folders, f.id) };
+    }
+    case "create_folder": {
+      const f = await ensureFolderPath(folders, String(a.path ?? ""));
+      return { ok: true, path: f ? folderPath(folders, f.id) : null };
+    }
+  }
+  throw new Error(`Unbekanntes Werkzeug: ${name}`);
+}
+
+async function handleMcp(req: Request) {
+  if (req.method !== "POST") return new Response(null, { status: 405, headers: { ...CORS, allow: "POST" } });
+  let msg: unknown;
+  try { msg = await req.json(); } catch { return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400); }
+  const batch = Array.isArray(msg) ? msg : [msg];
+  const replies = [];
+  for (const m of batch as Item[]) {
+    if (m.id === undefined || m.id === null) continue; // notification, e.g. notifications/initialized
+    const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
+    try {
+      if (m.method === "initialize") {
+        const asked = m.params?.protocolVersion;
+        replies.push(ok({
+          protocolVersion: MCP_VERSIONS.includes(asked) ? asked : MCP_VERSIONS[0],
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "our-library", version: "1.0.0" },
+          instructions: MCP_INSTRUCTIONS,
+        }));
+      } else if (m.method === "ping") replies.push(ok({}));
+      else if (m.method === "tools/list") replies.push(ok({ tools: MCP_TOOLS }));
+      else if (m.method === "tools/call") {
+        try {
+          const result = await mcpCall(m.params?.name, m.params?.arguments ?? {});
+          replies.push(ok({ content: [{ type: "text", text: JSON.stringify(result, null, 1) }] }));
+        } catch (e) {
+          replies.push(ok({ content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true }));
+        }
+      } else replies.push({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `Method not found: ${m.method}` } });
+    } catch (e) {
+      replies.push({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: e instanceof Error ? e.message : String(e) } });
+    }
+  }
+  if (!replies.length) return new Response(null, { status: 202, headers: CORS });
+  return json(Array.isArray(msg) ? replies : replies[0]);
 }
