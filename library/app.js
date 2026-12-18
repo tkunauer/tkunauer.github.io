@@ -20,6 +20,16 @@
     try { return new URL(apiBase()).origin + '/storage/v1/object/public/covers/' + encodeURIComponent(path); } catch (e) { return null; }
   }
 
+  // Which browser Instagram opens in. Instagram Focus only runs in Safari on the iPhone (Chrome there has no extensions).
+  const IG_BROWSER_KEY = 'library.igBrowser';
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  function igHref(url, forceSafari) {
+    if (!isIOS) return url;
+    const b = forceSafari ? 'safari' : store.get(IG_BROWSER_KEY, 'safari');
+    if (b === 'chrome') return url.replace(/^https:\/\//, 'googlechromes://');
+    if (b === 'safari') return 'x-safari-' + url;
+    return url;
+  }
   const isDemo = () => !!(config && config.demo && window.LibraryDemo);
   async function api(method, path, body) {
     if (isDemo()) return window.LibraryDemo.api(method, path, body);
@@ -213,8 +223,16 @@
       h('span', { class: 'ico' }, icon('plus')), h('span', { class: 'name', text: 'New folder' }));
   }
 
+  function instagramButton() {
+    const chrome = isIOS && store.get(IG_BROWSER_KEY, 'safari') === 'chrome';
+    return h('a', { class: 'ig-launch', href: igHref('https://www.instagram.com/'), target: '_blank', rel: 'noopener' },
+      h('span', { class: 'ig-logo', 'aria-hidden': 'true' }),
+      h('span', null, h('strong', { text: 'Instagram' }), h('small', { text: chrome ? 'Opens in Chrome – without Focus' : 'Search without the feed · Instagram Focus' })));
+  }
+
   function renderHome(list) {
     const inbox = items.filter((i) => !i.folder_id);
+    list.append(instagramButton());
     list.append(h('div', { class: 'section-title' }, 'Folders'));
     const grid = h('div', { class: 'folders' });
     if (inbox.length) grid.append(h('button', { class: 'folder inbox', onclick: () => go('#/inbox') },
@@ -283,7 +301,7 @@
     list.append(h('div', { class: 'panel', style: 'margin-top:0' },
       h('p', { style: 'margin:0 0 12px', text: 'Look for Instagram posts and reels about “' + q + '” – with Instagram Focus there’s no feed, off-topic results are dimmed and every post has a + to save it here.' }),
       h('div', { class: 'row' },
-        h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: 'https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q) }, 'Search on Instagram'),
+        h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: igHref('https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q)) }, 'Search on Instagram'),
         h('a', { class: 'btn secondary', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent(q) }, 'Whole web'))));
     const favs = creatorsFor(q).slice(0, 8);
     if (favs.length) {
@@ -502,7 +520,7 @@
     if (i.caption) body.append(h('div', { class: 'panel' }, h('details', null, h('summary', { text: i.source === 'instagram' ? 'Original caption' : 'Page text' }), h('div', { class: 'caption', text: i.caption.slice(0, 6000) }))));
 
     body.append(h('div', { class: 'row', style: 'margin-top:20px' },
-      h('a', { class: 'btn secondary', href: i.url, target: '_blank', rel: 'noopener' }, i.source === 'instagram' ? 'Open on Instagram' : 'Open website'),
+      h('a', { class: 'btn secondary', href: i.source === 'instagram' && /^https:\/\/(www\.)?instagram\.com\//.test(i.url) ? igHref(i.url) : i.url, target: '_blank', rel: 'noopener' }, i.source === 'instagram' ? 'Open on Instagram' : 'Open website'),
       h('button', { class: 'btn secondary', text: 'Move', onclick: () => moveItem(i) })));
   }
 
@@ -691,12 +709,22 @@
         setupForm()));
   }
 
+  function browserChoice() {
+    const sel = h('select', { class: 'input', 'aria-label': 'Open Instagram in' },
+      [['safari', 'Safari – with Instagram Focus'], ['chrome', 'Chrome – no Focus (no feed blocking, no Save button)'], ['default', 'Default browser']]
+        .map(([v, t]) => h('option', { value: v, text: t })));
+    sel.value = store.get(IG_BROWSER_KEY, 'safari');
+    sel.addEventListener('change', () => { store.set(IG_BROWSER_KEY, sel.value); toast('Saved'); render(); });
+    return h('div', { style: 'margin-top:14px' }, h('label', { class: 'hint', text: 'Open Instagram links in' }), sel);
+  }
+
   function openSettings() {
     if (isDemo()) {
       return sheet('Settings', h('div', null,
         h('div', { class: 'panel' }, h('h3', { text: 'This is the demo' }),
           h('p', { class: 'hint', style: 'margin-top:0', text: 'Sample posts only, stored just on this device. In the real app you’d see the invite code for your partner, the Share-menu shortcut values and the Instagram import here.' }),
-          h('button', { class: 'btn block', text: 'Leave the demo', onclick: leaveDemo }))));
+          h('button', { class: 'btn block', text: 'Leave the demo', onclick: leaveDemo })),
+        isIOS ? h('div', { class: 'panel' }, h('h3', { text: 'Instagram' }), browserChoice()) : null));
     }
     const code = encodeSetup(config);
     const s = sheet('Settings', h('div', null,
@@ -708,7 +736,8 @@
         } }))),
       h('div', { class: 'panel' }, h('h3', { text: 'Instagram Focus' }),
         h('p', { class: 'hint', style: 'margin-top:0' }, 'Search Instagram in Safari without the feed and save posts here with one tap. Install it once with the ', h('a', { href: '../instagram-focus/', target: '_blank' }, 'Instagram Focus guide'), ', then connect it:'),
-        h('a', { class: 'btn', href: 'https://www.instagram.com/#igf-setup=' + encodeURIComponent(code), target: '_blank', rel: 'noopener' }, 'Connect Instagram Focus')),
+        h('a', { class: 'btn', href: igHref('https://www.instagram.com/#igf-setup=' + encodeURIComponent(code), true), target: '_blank', rel: 'noopener' }, 'Connect Instagram Focus'),
+        isIOS ? browserChoice() : null),
       h('div', { class: 'panel' }, h('h3', { text: 'Save from the Share menu' }),
         h('p', { class: 'hint', style: 'margin-top:0' }, 'Build the “Save to our library” shortcut once using the ', h('a', { href: 'setup.html#shortcut', target: '_blank' }, 'shortcut guide'), '. You need these two values:'),
         h('label', { class: 'field', text: 'URL' }), h('input', { class: 'input', readonly: true, value: apiBase() + '/items' }),
@@ -855,7 +884,7 @@
   /* ================================================================ *
    * Taste: the creators and topics you like
    * ================================================================ */
-  const igProfile = (u) => 'https://www.instagram.com/' + encodeURIComponent(u) + '/';
+  const igProfile = (u) => igHref('https://www.instagram.com/' + encodeURIComponent(u) + '/');
   const visibleCreators = () => (taste && taste.creators || []).filter((c) => !c.hidden);
   function creatorChip(c) {
     return h('a', { class: 'chip' + (c.pinned ? ' pinned' : ''), href: igProfile(c.u), target: '_blank', rel: 'noopener' }, (c.pinned ? '★ ' : '') + '@' + c.u);
@@ -901,8 +930,8 @@
     } catch (e) { toast(e.message); }
   }
   /* ---------------- Interests (phases of life) ---------------- */
-  const igSearch = (q) => 'https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q);
-  const igTag = (t) => 'https://www.instagram.com/explore/tags/' + encodeURIComponent(t) + '/';
+  const igSearch = (q) => igHref('https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q));
+  const igTag = (t) => igHref('https://www.instagram.com/explore/tags/' + encodeURIComponent(t) + '/');
   const linkChip = (href, text, title) => h('a', { class: 'chip', href, target: '_blank', rel: 'noopener', title: title || null, text });
   function newInterestForm() {
     const ta = h('textarea', { class: 'input', rows: '3', placeholder: 'What do you want to get into? e.g. “I’m starting road cycling and want to get fitter.” Mention a place if it’s about one: “…while we’re in Mallorca in May.”' });
@@ -996,7 +1025,7 @@
     const sr = taste.searches || [];
     if (sr.length) {
       list.append(h('div', { class: 'section-title' }, 'You used to search for'));
-      list.append(h('div', { class: 'chips' }, sr.slice(0, 30).map((q) => h('a', { class: 'chip', target: '_blank', rel: 'noopener', href: 'https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q), text: q }))));
+      list.append(h('div', { class: 'chips' }, sr.slice(0, 30).map((q) => h('a', { class: 'chip', target: '_blank', rel: 'noopener', href: igSearch(q), text: q }))));
     }
     const hidden = all.filter((c) => c.hidden);
     if (hidden.length) list.append(h('details', { class: 'panel' }, h('summary', { text: hidden.length + ' hidden' }),
