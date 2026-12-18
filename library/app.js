@@ -873,6 +873,11 @@
   function tasteStrip() {
     const top = visibleCreators().slice(0, 10);
     const wrap = h('div', { class: 'taste-strip' });
+    const ints = (taste && taste.interests || []).filter((i) => i.status !== 'paused');
+    if (ints.length) {
+      wrap.append(h('div', { class: 'section-title row-title' }, h('span', { text: 'Our interests' }), h('a', { href: '#/taste', class: 'linkish', text: 'Add' })));
+      wrap.append(h('div', { class: 'chips scroll' }, ints.map((i) => h('a', { class: 'chip pinned', href: '#/taste', text: i.name }))));
+    }
     wrap.append(h('div', { class: 'section-title row-title' }, h('span', { text: 'Your creators' }), h('a', { href: '#/taste', class: 'linkish', text: top.length ? 'See all' : 'Set up' })));
     if (top.length) wrap.append(h('div', { class: 'chips scroll' }, top.map(creatorChip)));
     else wrap.append(h('p', { class: 'hint', style: 'margin:0' }, 'Import your old Instagram account and the app learns which creators and topics you like. ', h('a', { href: '#/taste', text: 'How it works' })));
@@ -895,9 +900,76 @@
       renderMain(route());
     } catch (e) { toast(e.message); }
   }
+  /* ---------------- Interests (phases of life) ---------------- */
+  const igSearch = (q) => 'https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q);
+  const igTag = (t) => 'https://www.instagram.com/explore/tags/' + encodeURIComponent(t) + '/';
+  const linkChip = (href, text, title) => h('a', { class: 'chip', href, target: '_blank', rel: 'noopener', title: title || null, text });
+  function newInterestForm() {
+    const ta = h('textarea', { class: 'input', rows: '3', placeholder: 'What do you want to get into? e.g. “I’m starting road cycling and want to get fitter and faster.”' });
+    const btn = h('button', { class: 'btn', type: 'submit', text: 'Add interest' });
+    const form = h('form', { class: 'panel interest-new' }, h('h3', { text: 'Something new?' }), ta,
+      h('p', { class: 'hint', style: 'margin:8px 0 0', text: inApp() ? 'The assistant turns it into Instagram searches, hashtags, creators to check, web guides and first tips – and makes a folder for it.' : 'Without the Claude API key you get a plain search for it; with the key, a full plan with searches, hashtags and creators.' }),
+      h('div', { style: 'margin-top:10px' }, btn));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!ta.value.trim()) return ta.focus();
+      btn.disabled = true; btn.textContent = 'Thinking about it…';
+      try {
+        const it = await api('POST', '/interests', { text: ta.value.trim() });
+        taste = Object.assign({}, taste || { creators: [], topics: [], searches: [] });
+        taste.interests = [it].concat(taste.interests || []);
+        refresh(); renderMain(route());
+        toast('Added: ' + it.name);
+      } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = 'Add interest'; }
+    });
+    return form;
+  }
+  async function interestAction(it, method, path, body, done) {
+    try {
+      const r = await api(method, path, body);
+      taste.interests = (taste.interests || []).map((x) => (x.id === it.id ? r : x)).filter((x) => x && x.id && !(method === 'DELETE' && x.id === it.id));
+      if (done) done(r);
+      renderMain(route());
+    } catch (e) { toast(e.message); }
+  }
+  function interestCard(it) {
+    const p = it.plan || {};
+    const paused = it.status === 'paused';
+    const more = h('button', { class: 'btn secondary small', text: 'More ideas' });
+    more.addEventListener('click', async () => { more.disabled = true; more.textContent = 'Thinking…'; await interestAction(it, 'POST', '/interests/' + it.id + '/more'); });
+    const body = [
+      (p.starter || []).length ? h('ul', { class: 'starter' }, p.starter.map((t) => h('li', { text: t }))) : null,
+      (p.searches || []).length ? h('div', { class: 'mini-title', text: 'Search on Instagram' }) : null,
+      (p.searches || []).length ? h('div', { class: 'chips' }, p.searches.map((x) => linkChip(igSearch(x.q), x.q, x.why))) : null,
+      (p.hashtags || []).length ? h('div', { class: 'chips' }, p.hashtags.map((t) => linkChip(igTag(t), '#' + t))) : null,
+      (p.creators || []).length ? h('div', { class: 'mini-title', text: 'Creators to check' }) : null,
+      (p.creators || []).length ? h('div', { class: 'chips' }, p.creators.map((c) => linkChip(igProfile(c.u), '@' + c.u, c.why))) : null,
+      (p.web || []).length ? h('div', { class: 'mini-title', text: 'Guides on the web' }) : null,
+      (p.web || []).length ? h('div', { class: 'chips' }, p.web.map((x) => linkChip('https://www.youtube.com/results?search_query=' + encodeURIComponent(x.q), '▶ ' + x.q, x.why))) : null,
+      h('div', { class: 'row', style: 'margin-top:12px' },
+        inApp() ? more : null,
+        it.folder_id && byId().get(it.folder_id) ? h('a', { class: 'btn secondary small', href: '#/folder/' + it.folder_id, text: 'Folder' }) : null,
+        h('button', { class: 'btn secondary small', text: 'Ask about it', onclick: () => openAsk('Ich möchte mit ' + it.name + ' anfangen. Was hilft mir aus unserer Library, und was sollte ich als Nächstes tun?') }),
+        h('button', { class: 'btn secondary small', text: paused ? 'Resume' : 'Pause', onclick: () => interestAction(it, 'PATCH', '/interests/' + it.id, { status: paused ? 'active' : 'paused' }) }),
+        h('button', { class: 'btn secondary small', text: 'Remove', onclick: () => { if (confirm('Remove “' + it.name + '”?')) interestAction(it, 'DELETE', '/interests/' + it.id); } })),
+    ];
+    return h('details', { class: 'panel interest' + (paused ? ' paused' : ''), open: !paused },
+      h('summary', null, h('strong', { text: it.name }), paused ? h('span', { class: 'badge', text: 'Paused' }) : null),
+      it.goal && it.goal !== it.name ? h('p', { class: 'hint', style: 'margin:6px 0 0', text: '“' + it.goal + '”' }) : null,
+      ...body);
+  }
+
   function renderTaste(list) {
     const all = taste && taste.creators || [];
-    list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Built from your old Instagram account (saved posts, likes, comments, who you followed, searches) and from everything you save here. Instagram Focus never dims posts by these creators, and the assistant uses this list for recommendations.'));
+    const ints = taste && taste.interests || [];
+    list.append(h('div', { class: 'section-title' }, 'Our interests'));
+    const active = ints.filter((i) => i.status !== 'paused'), paused = ints.filter((i) => i.status === 'paused');
+    active.forEach((it) => list.append(interestCard(it)));
+    list.append(newInterestForm());
+    if (paused.length) { list.append(h('div', { class: 'section-title' }, 'Paused – earlier phases')); paused.forEach((it) => list.append(interestCard(it))); }
+
+    list.append(h('div', { class: 'section-title' }, 'From your Instagram history'));
+    list.append(h('p', { class: 'hint', style: 'margin:0 0 14px' }, 'Built from your old Instagram account (saved posts, likes, comments, who you followed, searches) and from everything you save here. Instagram Focus never dims posts by these creators, and the assistant uses this list for recommendations.'));
     if (!all.length) {
       list.append(importPanel(true));
       return;

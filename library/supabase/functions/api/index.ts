@@ -95,6 +95,12 @@ Deno.serve(async (req) => {
     if (req.method === "GET" && path === "/taste") return json(await getTaste());
     if (req.method === "POST" && path === "/taste/import") return json(await importTaste(body));
     if (req.method === "POST" && path === "/taste/creator") return json(await setCreatorPref(body));
+    if (parts[0] === "interests") {
+      if (req.method === "POST" && parts.length === 1) return json(await createInterest(body), 201);
+      if (req.method === "POST" && parts[2] === "more") return json(await moreIdeas(parts[1]));
+      if (req.method === "PATCH" && parts[1]) return json(await updateInterest(parts[1], body));
+      if (req.method === "DELETE" && parts[1]) return json(await deleteInterest(parts[1]));
+    }
 
     if (parts[0] === "items") {
       if (req.method === "POST" && parts.length === 1) return json(await createItem(body), 201);
@@ -803,9 +809,11 @@ async function tasteRow(): Promise<TasteRow> {
 }
 
 async function getTaste() {
-  const [row, { data: libItems }, folders] = await Promise.all([
+  const [row, { data: libItems }, folders, { data: interestRows }] = await Promise.all([
     tasteRow(), db.from("items").select("author, folder_id, created_at").not("author", "is", null), allFolders(),
+    db.from("interests").select("*").order("created_at", { ascending: false }),
   ]);
+  const interests = interestRows ?? [];
   const byId = new Map(folders.map((f) => [f.id, f]));
   const rootName = (id: string | null) => {
     let f = id ? byId.get(id) : undefined, guard = 0;
@@ -859,16 +867,19 @@ async function getTaste() {
   const areaCount = new Map<string, number>();
   for (const c of creators) if (c.area && !c.hidden) areaCount.set(c.area, (areaCount.get(c.area) ?? 0) + c.score);
   const topics = [
+    ...interests.filter((i) => i.status === "active").map((i) => ({ name: i.name, weight: 0, source: "interest" })),
     ...[...areaCount.entries()].sort((a, b) => b[1] - a[1]).map(([name, w]) => ({ name, weight: Math.round(w), source: "saved" })),
     ...row.topics.map((name) => ({ name, weight: 0, source: "instagram" })),
   ];
-  return { creators, topics, searches: row.searches.slice(0, 60), imported_at: row.imported_at };
+  return { creators, topics, searches: row.searches.slice(0, 60), interests, imported_at: row.imported_at };
 }
 
 function tasteSummary(t: Awaited<ReturnType<typeof getTaste>> | null) {
-  if (!t || (!t.creators.length && !t.topics.length)) return "";
+  if (!t || (!t.creators.length && !t.topics.length && !(t.interests ?? []).length)) return "";
   const top = t.creators.filter((c) => !c.hidden).slice(0, 40).map((c) => `@${c.u}${c.area ? ` (${c.area})` : ""}`).join(", ");
+  const active = (t.interests ?? []).filter((i) => i.status === "active");
   const lines = [
+    active.length && `Aktuelle (neue) Interessen – haben gerade Vorrang: ${active.map((i) => `${i.name}${i.goal ? ` („${String(i.goal).slice(0, 160)}“)` : ""}`).join("; ")}`,
     top && `Lieblings-Creator: ${top}`,
     t.topics.length && `Themen: ${t.topics.slice(0, 25).map((x) => x.name).join(", ")}`,
     t.searches.length && `Frühere Suchen: ${t.searches.slice(0, 20).join(", ")}`,
@@ -912,6 +923,116 @@ async function setCreatorPref(b: { u?: string; pinned?: boolean; hidden?: boolea
     id: "main", creators: row.creators, topics: row.topics, searches: row.searches,
     prefs: { pinned: [...pinned], hidden: [...hidden] }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
   });
+  if (error) throw error;
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Interests: something new you want to get into, with searches to explore it
+// ---------------------------------------------------------------------------
+const InterestPlan = z.object({
+  name: z.string(),
+  folder: z.string(),
+  starter: z.array(z.string()),
+  searches: z.array(z.object({ q: z.string(), why: z.string() })),
+  hashtags: z.array(z.string()),
+  creators: z.array(z.object({ u: z.string(), why: z.string() })),
+  web: z.array(z.object({ q: z.string(), why: z.string() })),
+});
+type Plan = { starter: string[]; searches: { q: string; why: string }[]; hashtags: string[]; creators: { u: string; why: string }[]; web: { q: string; why: string }[] };
+
+const INTEREST_SYSTEM = `Du hilfst einem Paar (Wohnort ${CHEF_LOCATION}), ein neues Interesse gezielt zu entdecken – ohne Algorithmus, nur mit bewussten Suchen.
+Aus ihrem Wunsch machst du einen Entdeckungsplan:
+- name: kurzer Name des Interesses (2–3 Wörter, Deutsch), z. B. "Rennradfahren".
+- folder: Ordnerpfad in ihrer Library mit " › ". Nimm einen passenden bestehenden Oberordner, falls es einen gibt, z. B. "Sport & Training › Rennrad"; sonst einen neuen kurzen Namen.
+- starter: 3–5 sehr konkrete Einstiegstipps (je 1 Satz, Deutsch), ehrlich und praxisnah, gern mit lokalem Bezug, wenn sinnvoll.
+- searches: 8–10 Instagram-Stichwortsuchen, gemischt Deutsch und Englisch, vom Einstieg bis zur Vertiefung, mit kurzem "why".
+- hashtags: 5–8 Hashtags ohne #, die wirklich verwendet werden.
+- creators: bis zu 6 Instagram-Accounts (Benutzername ohne @), aber NUR, wenn du sehr sicher bist, dass es den Account genau so gibt und er seriös ist; sonst weniger oder keine. Lieber Verbände, Magazine, bekannte Coaches.
+- web: 3–4 Suchen für YouTube oder das Web (z. B. Anleitungen, Trainingspläne), mit "why".
+Keine Inhalte erfinden; Suchen statt Behauptungen.`;
+
+function cleanPlan(p: Partial<Plan>, old?: Plan): Plan {
+  const seen = (xs: string[]) => new Set(xs.map((x) => x.toLowerCase()));
+  const oldQ = seen([...(old?.searches ?? []).map((s) => s.q), ...(old?.web ?? []).map((s) => s.q)]);
+  const oldH = seen(old?.hashtags ?? []), oldU = seen((old?.creators ?? []).map((c) => c.u));
+  const pair = (xs: unknown, n: number) => arr(xs).map((x) => ({ q: str((x as Record<string, unknown>)?.q, 120), why: str((x as Record<string, unknown>)?.why, 200) ?? "" }))
+    .filter((x): x is { q: string; why: string } => !!x.q && !oldQ.has(x.q.toLowerCase())).slice(0, n);
+  return {
+    starter: strs(p.starter, 6).map((s) => s.slice(0, 300)),
+    searches: [...(old?.searches ?? []), ...pair(p.searches, 12)].slice(0, 30),
+    hashtags: [...(old?.hashtags ?? []), ...strs(p.hashtags, 10).map((h) => h.replace(/^#/, "").replace(/\s+/g, "")).filter((h) => /^[\p{L}\p{N}_]{2,40}$/u.test(h) && !oldH.has(h.toLowerCase()))].slice(0, 20),
+    creators: [...(old?.creators ?? []), ...arr(p.creators).map((x) => ({ u: String((x as Record<string, unknown>)?.u ?? "").toLowerCase().replace(/^@/, ""), why: str((x as Record<string, unknown>)?.why, 200) ?? "" }))
+      .filter((c) => USER_RE.test(c.u) && !oldU.has(c.u)).slice(0, 8)].slice(0, 20),
+    web: [...(old?.web ?? []), ...pair(p.web, 5)].slice(0, 12),
+  };
+}
+
+async function planInterest(goal: string, folders: Folder[], old?: { name: string; plan: Plan }) {
+  const taste = tasteSummary(await getTaste().catch(() => null));
+  const response = await anthropic!.messages.parse({
+    model: MODEL,
+    max_tokens: 4000,
+    system: INTEREST_SYSTEM,
+    output_config: { effort: "medium", format: zodOutputFormat(InterestPlan) },
+    messages: [{
+      role: "user",
+      content: `Heute ist der ${today()}.\nOrdner der Library:\n${folderList(folders) || "(noch keine)"}\n${taste ? `\nWas sie sonst mögen:\n${taste}\n` : ""}\n` +
+        (old ? `Interesse: ${old.name}. Gib NEUE Ideen, die nicht schon hier stehen (Einstiegstipps dürfen tiefer gehen):\n${JSON.stringify(old.plan)}\n\nWunsch: ${goal}` : `Wunsch: ${goal}`),
+    }],
+  });
+  if (response.stop_reason === "refusal" || !response.parsed_output) throw new Error("The AI couldn’t plan this interest – try wording it differently.");
+  return response.parsed_output;
+}
+
+async function createInterest(b: { text?: string }) {
+  const goal = str(b.text, 600);
+  if (!goal) throw new Error("Write what you want to get into.");
+  const folders = await allFolders();
+  let name = goal.length <= 40 ? goal : goal.slice(0, 40).replace(/\s+\S*$/, "") + "…";
+  let plan: Plan = { starter: [], searches: [{ q: goal.slice(0, 120), why: "" }], hashtags: [], creators: [], web: [{ q: goal.slice(0, 120), why: "" }] };
+  let folder: Folder | null = null;
+  if (anthropic) {
+    try {
+      const p = await planInterest(goal, folders);
+      name = str(p.name, 60) ?? name;
+      plan = cleanPlan(p);
+      folder = str(p.folder, 120) ? await ensureFolderPath(folders, p.folder) : null;
+    } catch (e) {
+      if (e instanceof Anthropic.AuthenticationError) throw new Error("Claude API key is invalid.");
+      if (e instanceof Anthropic.RateLimitError) throw new Error("The AI is busy – try again in a minute.");
+      throw e;
+    }
+  }
+  const { data, error } = await db.from("interests").insert({ name, goal, status: "active", plan, folder_id: folder?.id ?? null }).select().single();
+  if (error) throw error;
+  return data;
+}
+
+async function moreIdeas(id: string) {
+  if (!anthropic) throw new Error("New ideas need the Claude API key on the server (secret ANTHROPIC_API_KEY).");
+  const { data: row, error } = await db.from("interests").select("*").eq("id", id).single();
+  if (error) throw error;
+  const old = cleanPlan(row.plan ?? {});
+  const p = await planInterest(row.goal ?? row.name, await allFolders(), { name: row.name, plan: old });
+  const plan = cleanPlan(p, old);
+  if (plan.starter.length === 0) plan.starter = old.starter;
+  const { data, error: e2 } = await db.from("interests").update({ plan }).eq("id", id).select().single();
+  if (e2) throw e2;
+  return data;
+}
+
+async function updateInterest(id: string, b: { status?: string; name?: string }) {
+  const patch: Record<string, unknown> = {};
+  if (b.status) patch.status = oneOf(b.status, ["active", "paused"] as const, "active");
+  if (str(b.name, 60)) patch.name = str(b.name, 60);
+  const { data, error } = await db.from("interests").update(patch).eq("id", id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+async function deleteInterest(id: string) {
+  const { error } = await db.from("interests").delete().eq("id", id);
   if (error) throw error;
   return { ok: true };
 }

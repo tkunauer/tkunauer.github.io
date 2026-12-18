@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.4.0
+// @version      2.5.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -301,6 +301,8 @@
       background: rgba(201,100,66,.95); color: #fff; font: 700 14px/24px -apple-system, sans-serif; text-align: center;
     }
     #igf-root .igf-chip.igf-pinned { font-weight: 700; }
+    #igf-root .igf-interest { margin-bottom: 14px; }
+    #igf-root .igf-interest-name { font-weight: 700; margin: 0 0 8px; }
     .igf-add.igf-done { background: rgba(47,111,94,.95); font-size: 17px; }
     .igf-off { opacity: .14; filter: grayscale(1); transition: opacity .2s; }
     .igf-off:hover { opacity: .6; }
@@ -387,6 +389,7 @@
   function renderHome() {
     loadTaste();
     const favs = ((tasteCache && tasteCache.creators) || []).filter((c) => !c.hidden).slice(0, 16);
+    const interests = ((tasteCache && tasteCache.interests) || []).filter((i) => i.status !== 'paused').slice(0, 5);
     const oldSearches = ((tasteCache && tasteCache.searches) || []).filter((q) => !load().recent.includes(q)).slice(0, 8);
     const s = load();
     const r = root();
@@ -419,6 +422,19 @@
 
       el('h2', { text: 'Quick searches' }),
       el('div', { class: 'igf-chips' }, s.quick.map(chip)),
+
+      interests.length ? el('h2', { text: 'Our interests' }) : null,
+      ...interests.map((it) => {
+        const p = it.plan || {};
+        return el('div', { class: 'igf-interest' }, [
+          el('p', { class: 'igf-interest-name', text: it.name }),
+          el('div', { class: 'igf-chips' }, [
+            ...(p.searches || []).slice(0, 5).map((x) => chip(x.q)),
+            ...(p.hashtags || []).slice(0, 3).map((t) => el('a', { class: 'igf-chip', href: '/explore/tags/' + encodeURIComponent(t) + '/', text: '#' + t })),
+            ...(p.creators || []).slice(0, 2).map((c) => el('a', { class: 'igf-chip', href: '/' + c.u + '/', text: '@' + c.u })),
+          ]),
+        ]);
+      }),
 
       favs.length ? el('h2', { text: 'Your creators' }) : null,
       favs.length ? el('div', { class: 'igf-chips' }, favs.map((c) => el('a', { class: 'igf-chip' + (c.pinned ? ' igf-pinned' : ''), href: '/' + c.u + '/', text: (c.pinned ? '★ ' : '') + '@' + c.u }))) : null,

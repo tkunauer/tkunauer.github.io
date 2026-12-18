@@ -65,11 +65,23 @@ create table if not exists public.taste (
   updated_at  timestamptz not null default now()
 );
 
+-- Interests for this phase of life ("I'm getting into road cycling"): searches, hashtags and creators to explore.
+create table if not exists public.interests (
+  id         uuid primary key default gen_random_uuid(),
+  name       text not null,
+  goal       text,                                  -- what you wrote
+  status     text not null default 'active',        -- active | paused
+  plan       jsonb not null default '{}',           -- {searches, hashtags, creators, web, starter}
+  folder_id  uuid references public.folders(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
 -- Lock the tables: only the server function (service role) may read or write.
 alter table public.folders enable row level security;
 alter table public.items   enable row level security;
 alter table public.asks    enable row level security;
 alter table public.taste   enable row level security;
+alter table public.interests enable row level security;
 
 -- Public bucket for cover images (file names are random and unguessable).
 insert into storage.buckets (id, name, public)

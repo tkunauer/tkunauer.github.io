@@ -156,6 +156,19 @@
       '\n\n_Demo: In der echten App formuliert der Assistent eine richtige Antwort, mit Küchenchef-Tipps._' };
   }
 
+  let demoId = 0;
+  function DEMO_INTEREST(name, goal) {
+    return {
+      id: 'int' + (++demoId) + Date.now(), name, goal, status: 'active', folder_id: null, created_at: new Date().toISOString(),
+      plan: {
+        starter: ['Lass dir das Rad im Fachhandel einstellen (Bike-Fitting) – das spart Knie und Rücken.', 'Fang mit 2–3 lockeren Ausfahrten pro Woche à 60–90 Minuten an, Tempo so, dass du noch reden kannst.', 'Im Lavanttal sind die Radwege Richtung St. Paul flach genug für den Einstieg, die Koralpe kommt später.'],
+        searches: [{ q: 'rennrad anfänger tipps', why: 'Einstieg' }, { q: 'road cycling beginner mistakes', why: 'Typische Fehler' }, { q: 'rennrad trainingsplan grundlagen', why: 'Ausdauer aufbauen' }, { q: 'cycling cadence drills', why: 'Technik' }],
+        hashtags: ['rennrad', 'roadcycling', 'cyclinglife', 'radsport'],
+        creators: [{ u: 'gcn', why: 'Global Cycling Network – Technik und Training' }],
+        web: [{ q: 'GCN road cycling for beginners', why: 'Video-Einstieg' }, { q: 'Grundlagenausdauer Rennrad Trainingsplan', why: 'Plan für die ersten Wochen' }],
+      },
+    };
+  }
   function DEMO_TASTE() {
     const c = (u, area, saved, liked, commented) => ({ u, area, score: saved * 4 + liked * 1.5 + commented * 3, saved, liked, commented, searched: 0, following: true, library: 0, pinned: false, hidden: false });
     return {
@@ -164,6 +177,7 @@
         c('koralpe.trails', 'Cycling & Hiking', 2, 6, 0), c('ba.eats', 'Travel & Places', 4, 3, 1)].sort((a, b) => b.score - a.score),
       topics: [{ name: 'Recipes', weight: 300 }, { name: 'Travel & Places', weight: 80 }, { name: 'Cooking' }, { name: 'Pasta' }, { name: 'Vienna' }],
       searches: ['karotten tomaten', 'parrilla buenos aires', 'one pot pasta'], imported_at: null,
+      interests: [DEMO_INTEREST('Rennradfahren', 'Ich fange mit Rennradfahren an und will fitter und schneller werden.')],
     };
   }
   async function api(method, path, body) {
@@ -186,6 +200,17 @@
     if (method === 'POST' && path === '/import') throw new Error('Import isn’t available in the demo.');
     if (method === 'GET' && path === '/taste') return clone(db.taste || (db.taste = DEMO_TASTE()));
     if (method === 'POST' && path === '/taste/import') throw new Error('Import isn’t available in the demo.');
+    if (path.startsWith('/interests')) {
+      const t = db.taste || (db.taste = DEMO_TASTE()); t.interests = t.interests || [];
+      const id = path.split('/')[2]; const it = t.interests.find((x) => x.id === id);
+      let out;
+      if (method === 'POST' && !id) { out = DEMO_INTEREST(body.text.length > 30 ? body.text.slice(0, 30) + '…' : body.text, body.text); out.plan.starter = ['Demo: In der echten App schreibt der Assistent hier passende Einstiegstipps.']; out.plan.searches = [{ q: body.text.slice(0, 60), why: '' }]; out.plan.hashtags = []; out.plan.creators = []; t.interests.unshift(out); }
+      else if (!it) throw new Error('Not found');
+      else if (method === 'POST') { it.plan.searches.push({ q: it.name + ' tipps fortgeschritten', why: 'Demo' }); out = it; }
+      else if (method === 'PATCH') { Object.assign(it, body); out = it; }
+      else if (method === 'DELETE') { t.interests = t.interests.filter((x) => x !== it); out = { ok: true }; }
+      save(); return clone(out);
+    }
     if (method === 'POST' && path === '/taste/creator') {
       const t = db.taste || (db.taste = DEMO_TASTE()); const c = t.creators.find((x) => x.u === body.u);
       if (c) { Object.assign(c, body); if (body.pinned) c.hidden = false; if (body.hidden) c.pinned = false; }
