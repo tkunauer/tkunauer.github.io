@@ -25,7 +25,7 @@
 //
 // Secrets (Project Settings -> Edge Functions -> Secrets):
 //   SPACE_CODE         the shared password you and your partner use (required)
-//   CHEF_LOCATION      optional, default "Wolfsberg, Kärnten (Österreich)"
+//   CHEF_LOCATION      optional, default "Wien (Österreich)"
 //   ANTHROPIC_API_KEY  Claude API key: automatic analysis and the in-app assistant (a few cents a month)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -42,7 +42,7 @@ const SPACE_CODE = Deno.env.get("SPACE_CODE") ?? "";
 const anthropic = Deno.env.get("ANTHROPIC_API_KEY") ? new Anthropic() : null;
 const MODEL = "claude-haiku-5-5";
 const BUCKET = "covers";
-const CHEF_LOCATION = Deno.env.get("CHEF_LOCATION") ?? "Wolfsberg, Kärnten (Österreich)";
+const CHEF_LOCATION = Deno.env.get("CHEF_LOCATION") ?? "Wien (Österreich)";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
