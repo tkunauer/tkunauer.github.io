@@ -44,9 +44,20 @@ create index if not exists items_ig_code_idx on public.items(ig_code);
 create index if not exists items_folder_idx on public.items(folder_id);
 create index if not exists folders_parent_idx on public.folders(parent_id);
 
+-- Questions to the in-app assistant (shared by both of you).
+create table if not exists public.asks (
+  id         uuid primary key default gen_random_uuid(),
+  question   text not null,
+  answer     text,
+  item_id    uuid references public.items(id) on delete set null,
+  sources    jsonb,
+  created_at timestamptz not null default now()
+);
+
 -- Lock the tables: only the server function (service role) may read or write.
 alter table public.folders enable row level security;
 alter table public.items   enable row level security;
+alter table public.asks    enable row level security;
 
 -- Public bucket for cover images (file names are random and unguessable).
 insert into storage.buckets (id, name, public)

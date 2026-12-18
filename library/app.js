@@ -36,6 +36,8 @@
   const cached = store.get(CACHE_KEY, { folders: [], items: [] });
   let folders = cached.folders || [];
   let items = cached.items || [];
+  let asks = cached.asks || [];
+  let aiMode = cached.ai || 'claude-api'; // 'claude-api' = assistant in the app; 'claude-app' = via the Claude connector
   let pollTimer = null;
   let pollUntil = 0;
 
@@ -59,8 +61,8 @@
     if (!config) return;
     try {
       const data = await api('GET', '/library');
-      folders = data.folders; items = data.items;
-      store.set(CACHE_KEY, { folders, items });
+      folders = data.folders; items = data.items; asks = data.asks || []; aiMode = data.ai || aiMode;
+      store.set(CACHE_KEY, { folders, items, asks, ai: aiMode });
       // Don't rebuild an open post (it would jump back to the top); only refresh the list behind it.
       if (route().kind === 'item' && document.querySelector('.sheet')) renderMain({ kind: 'home' });
       else render();
@@ -77,6 +79,7 @@
   }
   function isBusy(i) { return ['pending', 'gathering', 'processing'].includes(i.status); }
   const isNew = (i) => i.status === 'waiting_ai';
+  const inApp = () => aiMode === 'claude-api';
 
   /* Claude app: the analysis and questions run there (your claude.ai plan, no API costs). */
   function claudeLink(prompt) { return 'https://claude.ai/new?q=' + encodeURIComponent(prompt); }
@@ -111,6 +114,7 @@
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
     folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
     inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>',
+    ask: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.2"/><path d="M12 16.5h.01"/></svg>',
     play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
     gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   };
@@ -173,6 +177,7 @@
           h('h1', { text: title }),
           folder && folder.parent_id ? h('div', { class: 'crumbs', text: pathLabel(folder.parent_id) }) : null),
         folder ? h('button', { class: 'icon-btn', 'aria-label': 'Folder options', onclick: () => folderMenu(folder) }, icon('more')) : null,
+        !folder && !isInbox && inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
         !folder && !isInbox ? h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear')) : null),
       h('div', { class: 'search' }, icon('search'), searchInput));
 
@@ -214,8 +219,9 @@
     const fresh = items.filter(isNew).length;
     if (fresh) list.append(h('div', { class: 'panel claude' },
       h('p', { style: 'margin:0 0 10px' }, h('strong', { text: fresh + (fresh === 1 ? ' post isn’t' : ' posts aren’t') + ' analysed yet.' }),
-        ' Claude sorts them, writes up recipes and adds the chef’s notes – via the Claude app, no extra costs.'),
-      askClaudeBtn('Analyse in Claude', ASK_ANALYSE)));
+        inApp() ? ' The assistant sorts them, writes up recipes and adds the chef’s notes.' : ' Claude sorts them, writes up recipes and adds the chef’s notes – via the Claude app.'),
+      inApp() ? analyseAllBtn() : askClaudeBtn('Analyse in Claude', ASK_ANALYSE)));
+    if (inApp()) list.append(askBar());
 
     list.append(h('div', { class: 'section-title' }, 'Recently saved'));
     if (!items.length) {
@@ -257,9 +263,11 @@
     list.append(h('div', { class: 'section-title' }, 'In your library'));
     renderItems(list, items.filter((i) => matches(i, q)), 'Nothing saved matches “' + q + '”.', true);
 
+    const short = '“' + (q.length > 40 ? q.slice(0, 40) + '…' : q) + '”';
     list.append(h('div', { class: 'panel claude' },
-      h('p', { style: 'margin:0 0 10px', text: 'Got a question? Claude can read through everything you saved and answer it.' }),
-      askClaudeBtn('Ask Claude: “' + (q.length > 40 ? q.slice(0, 40) + '…' : q) + '”', 'Schau in unserer Library nach und beantworte: ' + q)));
+      h('p', { style: 'margin:0 0 10px', text: 'Got a question? The assistant reads through everything you saved and answers it.' }),
+      inApp() ? h('button', { class: 'btn', onclick: () => openAsk(q) }, 'Ask: ' + short)
+        : askClaudeBtn('Ask Claude: ' + short, 'Schau in unserer Library nach und beantworte: ' + q)));
 
     list.append(h('div', { class: 'section-title' }, 'Find something new'));
     list.append(h('div', { class: 'panel', style: 'margin-top:0' },
@@ -449,8 +457,12 @@
 
     if (isBusy(i)) body.append(h('div', { class: 'notice', text: 'Reading the caption and picture… this takes a few seconds.' }));
     if (isNew(i)) body.append(h('div', { class: 'panel claude' },
-      h('p', { style: 'margin:0 0 10px', text: 'Not analysed yet. Claude sorts it, writes up the recipe and adds the chef’s notes.' }),
-      askClaudeBtn('Analyse in Claude', 'Werte diesen Eintrag in unserer Library aus (id ' + i.id + '): sortieren, Rezept aufbereiten, Küchenchef-Auswertung.')));
+      h('p', { style: 'margin:0 0 10px', text: 'Not analysed yet. The assistant sorts it, writes up the recipe and adds the chef’s notes.' }),
+      inApp() ? h('button', { class: 'btn', onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try { await api('POST', '/items/' + i.id + '/reprocess', {}); toast('Analysing…'); await refresh(); startPolling(); openItem(i.id); } catch (err) { toast(err.message); e.currentTarget.disabled = false; }
+        } }, 'Analyse now')
+        : askClaudeBtn('Analyse in Claude', 'Werte diesen Eintrag in unserer Library aus (id ' + i.id + '): sortieren, Rezept aufbereiten, Küchenchef-Auswertung.')));
     if (i.error) body.append(h('div', { class: 'notice' + (i.status === 'error' ? ' err' : ''), text: i.error }));
     if (i.status === 'needs_caption' || i.status === 'error') body.append(captionPaster(i, true));
 
@@ -459,7 +471,8 @@
     if (i.places && i.places.length) body.append(placesPanel(i.places));
     if (i.tips && i.tips.length) body.append(h('div', { class: 'panel' }, h('h3', { text: 'Tips' }), h('ul', { class: 'tips' }, i.tips.map((t) => h('li', { text: t })))));
     if (!isBusy(i) && !isNew(i)) body.append(h('div', { class: 'row', style: 'margin-top:14px' },
-      askClaudeBtn('Ask Claude about this', 'Zu unserem Library-Eintrag „' + (i.title || i.url) + '“ (id ' + i.id + '): ', 'secondary')));
+      inApp() ? h('button', { class: 'btn secondary', onclick: () => openAsk('', i) }, icon('ask'), 'Ask about this')
+        : askClaudeBtn('Ask Claude about this', 'Zu unserem Library-Eintrag „' + (i.title || i.url) + '“ (id ' + i.id + '): ', 'secondary')));
 
     // Note
     const note = h('textarea', { class: 'input', placeholder: 'Add a note…', rows: 3 });
@@ -660,7 +673,7 @@
         h('p', { class: 'hint', style: 'margin-top:0' }, 'Build the “Save to our library” shortcut once using the ', h('a', { href: 'setup.html#shortcut', target: '_blank' }, 'shortcut guide'), '. You need these two values:'),
         h('label', { class: 'field', text: 'URL' }), h('input', { class: 'input', readonly: true, value: apiBase() + '/items' }),
         h('label', { class: 'field', text: 'Header x-space-code' }), h('input', { class: 'input', readonly: true, value: config.code })),
-      h('div', { class: 'panel' }, h('h3', { text: 'Claude connector' }),
+      h('details', { class: 'panel' }, h('summary', { text: 'Optional: Claude app connector' }),
         h('p', { class: 'hint', style: 'margin-top:0' }, 'Add this once in the Claude app (Settings → Connectors → Add custom connector). Then Claude can sort, analyse and answer questions about your library. ', h('a', { href: 'setup.html#claude', target: '_blank' }, 'Guide'), '. Keep this link private – it contains your space code.'),
         h('input', { class: 'input', readonly: true, value: apiBase() + '/mcp/' + encodeURIComponent(config.code) }),
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn secondary', text: 'Copy connector link', onclick: async () => {
@@ -672,6 +685,97 @@
         if (!confirm('Disconnect this device? Your library stays saved online.')) return;
         localStorage.removeItem(CFG_KEY); localStorage.removeItem(CACHE_KEY); config = null; folders = []; items = []; closeSheets(); render();
       } })));
+  }
+
+  /* ---------- In-app assistant ---------- */
+  async function analyseLoop(onProgress) {
+    for (let guard = 0; guard < 400; guard++) {
+      const r = await api('POST', '/queue/analyse');
+      onProgress(r.remaining);
+      if (!r.remaining || !r.done) break;
+      if (guard % 3 === 2) refresh();
+    }
+  }
+  function analyseAllBtn() {
+    return h('button', { class: 'btn', onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      try { await analyseLoop((left) => { b.textContent = 'Analysing… ' + left + ' left'; }); toast('All analysed'); }
+      catch (err) { toast(err.message); }
+      refresh();
+    } }, 'Analyse now');
+  }
+
+  function askBar() {
+    const input = h('input', { class: 'input', id: 'askbar', type: 'text', placeholder: 'Ask your library… e.g. “What can we cook with carrots?”', enterkeyhint: 'send', autocomplete: 'off' });
+    return h('form', { class: 'askbar', onsubmit: (e) => { e.preventDefault(); openAsk(input.value.trim()); } },
+      icon('ask'), input, h('button', { class: 'btn', type: 'submit', text: 'Ask' }));
+  }
+
+  // Tiny, safe formatter for answers: paragraphs, "- " lists and **bold**. Text only, never HTML.
+  function richText(text) {
+    const wrap = h('div', { class: 'answer' });
+    let list = null;
+    const inline = (line) => {
+      const out = h('span');
+      line.split(/(\*\*[^*]+\*\*)/g).forEach((part) => {
+        if (/^\*\*[^*]+\*\*$/.test(part)) out.append(h('strong', { text: part.slice(2, -2) }));
+        else if (part) out.append(document.createTextNode(part));
+      });
+      return out;
+    };
+    String(text || '').split('\n').forEach((raw) => {
+      const line = raw.trim();
+      if (!line) { list = null; return; }
+      const m = line.match(/^(?:[-•*]|\d+[.)])\s+(.*)$/);
+      if (m) { if (!list) { list = h('ul'); wrap.append(list); } list.append(h('li', null, inline(m[1]))); }
+      else { list = null; wrap.append(h('p', null, inline(line.replace(/^#+\s*/, '')))); }
+    });
+    return wrap;
+  }
+
+  function askEntry(a) {
+    return h('div', { class: 'qa' },
+      h('div', { class: 'q', text: a.question }),
+      a.answer ? richText(a.answer) : null,
+      (a.sources || []).length ? h('div', { class: 'chips' }, a.sources.filter((src) => items.some((x) => x.id === src.id)).map((src) =>
+        h('button', { class: 'chip', text: src.title || 'Saved post', onclick: () => { closeSheets(); go('#/item/' + src.id); } }))) : null);
+  }
+
+  function openAsk(question, item) {
+    const thread = h('div', { class: 'thread' });
+    const relevant = asks.filter((a) => !item || a.item_id === item.id).slice(0, 12).reverse();
+    if (!relevant.length) thread.append(h('div', { class: 'empty', style: 'padding:24px 8px' },
+      h('strong', { text: item ? 'Ask anything about this post' : 'Ask your library' }),
+      item ? 'For example: “Can we prepare this the day before?” or “What wine goes with it?”'
+        : 'For example: “What can we cook with carrots and tomatoes?”, “Which restaurants did we save for Buenos Aires?” or “Give me an autumn menu for guests that we can prepare ahead.”'));
+    else relevant.forEach((a) => thread.append(askEntry(a)));
+
+    const ta = h('textarea', { class: 'input', id: 'askinput', rows: 2, placeholder: item ? 'Ask about “' + (item.title || 'this post') + '”…' : 'Ask a question…', enterkeyhint: 'send' });
+    const send = h('button', { class: 'btn', type: 'submit', text: 'Ask' });
+    const form = h('form', { class: 'askform', onsubmit: (e) => { e.preventDefault(); submit(); } }, ta, send);
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } });
+
+    async function submit() {
+      const q = ta.value.trim();
+      if (!q || send.disabled) return ta.focus();
+      const empty = thread.querySelector('.empty'); if (empty) empty.remove();
+      const pending = h('div', { class: 'qa' }, h('div', { class: 'q', text: q }), h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'Looking through your library…'));
+      thread.append(pending); pending.scrollIntoView({ block: 'end', behavior: 'smooth' });
+      ta.value = ''; send.disabled = true;
+      try {
+        const a = await api('POST', '/ask', { question: q, item_id: item ? item.id : undefined });
+        asks.unshift(a); store.set(CACHE_KEY, { folders, items, asks, ai: aiMode });
+        pending.replaceWith(askEntry(a));
+      } catch (err) {
+        pending.querySelector('.thinking').replaceWith(h('div', { class: 'notice err', text: err.message }));
+        ta.value = q;
+      }
+      send.disabled = false;
+    }
+
+    sheet(item ? 'Ask about this post' : 'Ask your library', h('div', { class: 'askwrap' }, thread, form));
+    if (question) { ta.value = question; submit(); } else setTimeout(() => ta.focus(), 50);
+    setTimeout(() => { const last = thread.lastElementChild; if (last) last.scrollIntoView({ block: 'end' }); }, 30);
   }
 
   /* ---------- Instagram data export import ---------- */
@@ -733,7 +837,8 @@
           if (!r.remaining || !r.done) break;
           if (guard % 4 === 3) refresh();
         }
-        status.textContent = 'Done. Now tap “Analyse in Claude” on the home screen.';
+        if (inApp()) await analyseLoop((left) => { status.textContent = 'Analysing… ' + left + ' left. You can keep the app open or come back later.'; });
+        status.textContent = inApp() ? 'Done. Everything is sorted.' : 'Done. Now tap “Analyse in Claude” on the home screen.';
         refresh();
       } catch (e) { status.textContent = 'Stopped: ' + e.message + ' – you can run the import again, nothing gets doubled.'; }
     };

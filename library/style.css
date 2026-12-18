@@ -175,3 +175,23 @@ details summary { cursor: pointer; font-weight: 600; }
 .panel.claude .btn { background: #c96442; border-color: #c96442; color: #fff; }
 .panel.claude .btn.secondary, .row .btn.secondary { background: transparent; color: inherit; }
 a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+
+/* In-app assistant */
+.askbar { display: flex; gap: 8px; align-items: center; margin: 14px 0 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 6px 6px 6px 12px; }
+.askbar > span svg { width: 20px; height: 20px; color: #c96442; display: block; }
+.askbar .input { border: 0; padding: 8px 4px; background: transparent; flex: 1; min-width: 0; font-size: 16px; }
+.askbar .input:focus { outline: none; }
+.askbar .btn { padding: 9px 14px; background: #c96442; }
+.askwrap { display: flex; flex-direction: column; min-height: calc(100dvh - 140px); }
+.thread { flex: 1; }
+.qa { margin: 4px 0 22px; }
+.qa .q { margin-left: auto; max-width: 85%; width: fit-content; background: var(--accent-soft); color: var(--text); border-radius: 16px 16px 4px 16px; padding: 9px 13px; font-weight: 600; }
+.answer { margin-top: 10px; line-height: 1.55; }
+.answer p { margin: 0 0 8px; }
+.answer ul { margin: 0 0 8px; padding-left: 20px; }
+.answer li { margin: 4px 0; }
+.thinking { display: flex; gap: 8px; align-items: center; color: var(--muted); margin-top: 12px; }
+.thinking .spinner { border-color: color-mix(in srgb, var(--muted) 35%, transparent); border-top-color: var(--muted); }
+.askform { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; background: var(--bg); padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
+.askform .input { flex: 1; min-width: 0; resize: none; font-size: 16px; }
+.askform .btn { background: #c96442; }

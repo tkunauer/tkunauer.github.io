@@ -4,12 +4,14 @@
 // "space code" in the `x-space-code` header; there are no user accounts.
 // The Claude connector uses /mcp/<space code> instead (no header possible).
 //
-// AI without API costs: the analysis (sorting, recipe, Küchenchef) and your questions run in the
-// Claude app through the connector at /mcp/<space code>, using your claude.ai plan.
-// Optional and paid: with ANTHROPIC_API_KEY set, the server analyses new posts itself.
+// AI: with ANTHROPIC_API_KEY set, the server analyses every new post right away (sorting, recipe,
+// Küchenchef) and answers questions inside the app – Claude Haiku, roughly 0.1 cent per post or question.
+// Without a key, the Claude app can do the same through the connector at /mcp/<space code>.
 //
 // Routes (all under /functions/v1/api):
-//   GET    /library                 -> { folders, items, ai }
+//   GET    /library                 -> { folders, items, asks, ai }
+//   POST   /ask                     { question, item_id? } -> { answer, sources }  (needs the API key)
+//   POST   /queue/analyse           -> analyse up to 3 waiting posts (after an import)
 //   POST   /items                   { url | text, folder_id?, note? } -> item
 //   PATCH  /items/:id               { folder_id?, title?, note?, caption?, recipe?, places?, tips?, chef? }
 //   POST   /items/:id/reprocess     { caption? }  -> read the post again (optionally with pasted caption)
@@ -23,7 +25,7 @@
 // Secrets (Project Settings -> Edge Functions -> Secrets):
 //   SPACE_CODE         the shared password you and your partner use (required)
 //   CHEF_LOCATION      optional, default "Wolfsberg, Kärnten (Österreich)"
-//   ANTHROPIC_API_KEY  optional and paid: lets the server analyse posts itself
+//   ANTHROPIC_API_KEY  Claude API key: automatic analysis and the in-app assistant (a few cents a month)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import Anthropic from "npm:@anthropic-ai/sdk@1.16.0";
@@ -85,6 +87,9 @@ Deno.serve(async (req) => {
     if (req.method === "GET" && path === "/library") return json(await getLibrary());
     if (req.method === "POST" && path === "/queue/scrape") return json(await queueScrape());
     if (req.method === "POST" && path === "/import") return json(await importEntries(body));
+    if (req.method === "POST" && path === "/queue/analyse") return json(await queueAnalyse());
+    if (req.method === "POST" && path === "/ask") return json(await ask(body));
+    if (req.method === "DELETE" && parts[0] === "asks" && parts[1]) return json(await deleteAsk(parts[1]));
 
     if (parts[0] === "items") {
       if (req.method === "POST" && parts.length === 1) return json(await createItem(body), 201);
@@ -111,13 +116,14 @@ Deno.serve(async (req) => {
 // Library, folders, items
 // ---------------------------------------------------------------------------
 async function getLibrary() {
-  const [folders, items] = await Promise.all([
+  const [folders, items, asks] = await Promise.all([
     db.from("folders").select("*").order("name"),
     db.from("items").select("*").order("created_at", { ascending: false }),
+    db.from("asks").select("*").order("created_at", { ascending: false }).limit(30),
   ]);
   if (folders.error) throw folders.error;
   if (items.error) throw items.error;
-  return { folders: folders.data, items: items.data, ai: anthropic ? "claude-api" : "claude-app" };
+  return { folders: folders.data, items: items.data, asks: asks.data ?? [], ai: anthropic ? "claude-api" : "claude-app" };
 }
 
 async function allFolders(): Promise<Folder[]> {
@@ -598,7 +604,7 @@ async function applyAnalysis(id: string, raw: Item, opts: { forceFolder?: boolea
   return { item: data, folder: folder ? folderPath(folders, folder.id) : null };
 }
 
-// --- Optional, paid: server-side analysis with the Claude API ------------------
+// --- Server-side analysis with the Claude API ------------------------------------
 const Extraction = z.object({
   title: z.string(),
   summary: z.string(),
@@ -648,8 +654,75 @@ async function analyseWithClaudeApi(id: string) {
   }
 }
 
+/** Analyse a few waiting posts (used after an import; new saves are analysed automatically). */
+async function queueAnalyse() {
+  if (!anthropic) throw new Error("No Claude API key on the server (secret ANTHROPIC_API_KEY).");
+  const { data } = await db.from("items").select("id,status").in("status", ["waiting_ai", "pending"]).order("created_at").limit(3);
+  await Promise.all((data ?? []).map(async (it) => {
+    const ok = it.status === "pending" ? await gather(it.id, null) : true;
+    if (ok) await analyseWithClaudeApi(it.id);
+  }));
+  const { count } = await db.from("items").select("id", { count: "exact", head: true }).in("status", ["waiting_ai", "pending"]);
+  return { done: (data ?? []).length, remaining: count ?? 0 };
+}
+
 // ---------------------------------------------------------------------------
-// Search: find the relevant saved posts (free keyword search, used by the connector)
+// In-app assistant: answer a question from the saved posts
+// ---------------------------------------------------------------------------
+const ASK_SYSTEM = `Du bist der Assistent der gemeinsamen Library eines Paares: gespeicherte Instagram-Beiträge und Webseiten zu Kochen, Reisen, AI, Interior, Mode, Sport und mehr.
+Bei Kochfragen denkst du wie ihr persönlicher Küchenchef: raffiniert, nichts Langweiliges, lokal und saisonal (sie kochen meist in ${CHEF_LOCATION}), möglichst viel vorbereitbar, ehrlich bei Aufwand, Saison und Risiken – immer mit Alternative.
+Antworte in der Sprache der Frage, kurz und konkret. Stütze dich auf die Einträge aus der Library und nenne die Titel, die du verwendest. Steht etwas nicht in den Einträgen, sag das offen; allgemeines Kochwissen darfst du ergänzen, aber kennzeichne es als solches.
+Format: kurze Absätze, Aufzählungen mit "- ", Wichtiges mit **fett**. Keine Überschriften, keine Tabellen.`;
+
+async function ask(b: { question?: string; item_id?: string }) {
+  const question = str(b.question, 800);
+  if (!question) throw new Error("Please type a question.");
+  if (!anthropic) throw new Error("The assistant needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
+  const [{ data: items }, folders] = await Promise.all([db.from("items").select("*").eq("status", "ready"), allFolders()]);
+  const all = items ?? [];
+  const focus = b.item_id ? all.find((i) => i.id === b.item_id) : null;
+  let hits = rank(all, folders, question, 8).filter((i) => i !== focus);
+  if (!hits.length && !focus) {
+    const recent = [...all].sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)));
+    hits = recent.slice(0, 8);
+  }
+  const sources = [...(focus ? [focus] : []), ...hits].slice(0, 8);
+  const context = sources.map((i, n) => `[${n + 1}] ${condensed(i, folders, i === focus ? 4000 : 1200)}`).join("\n\n");
+  try {
+    const response = await anthropic.messages.create({
+      model: MODEL,
+      max_tokens: 4000,
+      system: ASK_SYSTEM,
+      output_config: { effort: "low" },
+      messages: [{
+        role: "user",
+        content: `Heute ist der ${today()}.\n${focus ? `Die Frage bezieht sich auf Eintrag [1].\n` : ""}\nEinträge aus der Library:\n${context || "(Die Library ist noch leer.)"}\n\nOrdner der Library:\n${folderList(folders)}\n\nFrage: ${question}`,
+      }],
+    });
+    if (response.stop_reason === "refusal") throw new Error("The assistant declined to answer this question.");
+    const answer = response.content.flatMap((blk) => (blk.type === "text" ? [blk.text] : [])).join("\n").trim();
+    if (!answer) throw new Error("The assistant gave no answer – please try again.");
+    const { data, error } = await db.from("asks").insert({
+      question, answer, item_id: focus?.id ?? null, sources: sources.map((i) => ({ id: i.id, title: i.title })),
+    }).select().single();
+    if (error) throw error;
+    return data;
+  } catch (e) {
+    if (e instanceof Anthropic.AuthenticationError) throw new Error("Claude API key is invalid.");
+    if (e instanceof Anthropic.RateLimitError) throw new Error("The assistant is busy – try again in a minute.");
+    if (e instanceof Anthropic.APIError) throw new Error(`Claude API error: ${e.message}`);
+    throw e;
+  }
+}
+
+async function deleteAsk(id: string) {
+  const { error } = await db.from("asks").delete().eq("id", id);
+  if (error) throw error;
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Search: find the relevant saved posts (free keyword search, used by the assistant and the connector)
 // ---------------------------------------------------------------------------
 const STOP = new Set(("der die das den dem des ein eine einer eines einem einen und oder aber mit ohne für von vom zum zur zu im in am an auf aus bei nach was wie wo wer welche welcher welches gibt es ist sind war haben hat habe ich wir uns unser unsere mir mich du dein kann können soll sollen machen mache mal noch schon auch nicht kein keine bitte gerne etwas the a an and or of to in on for with what which how is are do we our my me you can").split(" "));
 
