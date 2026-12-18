@@ -7,8 +7,12 @@ create table if not exists public.folders (
   id         uuid primary key default gen_random_uuid(),
   name       text not null,
   parent_id  uuid references public.folders(id) on delete set null,
+  icon       text,                                 -- emoji shown on the topic tab
+  position   integer,                              -- order of the topic tabs (lowest first)
   created_at timestamptz not null default now()
 );
+alter table public.folders add column if not exists icon text;      -- for databases set up before topics had tabs
+alter table public.folders add column if not exists position integer;
 
 create table if not exists public.items (
   id           uuid primary key default gen_random_uuid(),
@@ -88,19 +92,22 @@ insert into storage.buckets (id, name, public)
 values ('covers', 'covers', true)
 on conflict (id) do nothing;
 
--- Starter folders = your Instagram collections (only if there are no folders yet).
--- Rename, nest or delete them in the app at any time.
+-- Starter topics (tabs) and their categories (only if there are no folders yet).
+-- Rename, nest, re-icon or delete them in the app at any time.
 do $$
-declare r uuid; t uuid;
+declare c uuid; t uuid; s uuid; k uuid;
 begin
   if exists (select 1 from public.folders) then return; end if;
-  insert into public.folders (name) values ('Recipes') returning id into r;
+  insert into public.folders (name, icon, position) values ('Cooking', '🍳', 1) returning id into c;
   insert into public.folders (name, parent_id) values
-    ('Asian', r), ('Curries & Noodles', r), ('Seafood & Fish', r), ('Meat & Poultry', r),
-    ('Salads & Veg', r), ('Italian & Mediterranean', r), ('Snacks & Sides', r), ('Baking & Sweets', r);
-  insert into public.folders (name) values ('Travel & Places') returning id into t;
+    ('Austrian & Alpine', c), ('Italian & Mediterranean', c), ('Asian', c), ('Curries & Noodles', c),
+    ('Seafood & Fish', c), ('Meat & Poultry', c), ('Salads & Veg', c), ('Snacks & Sides', c), ('Baking & Sweets', c);
+  insert into public.folders (name, icon, position) values ('Travel & Places', '✈️', 2) returning id into t;
   insert into public.folders (name, parent_id) values ('Argentina', t), ('Vienna', t);
-  insert into public.folders (name) values
-    ('Home & Interior'), ('Style & Grooming'), ('Sport & Training'), ('Cycling & Hiking'),
-    ('AI'), ('Work & Business'), ('Music'), ('Art, Film & Culture'), ('Humour & Memes');
+  insert into public.folders (name, icon, position) values ('Sport & Outdoors', '🚴', 5) returning id into s;
+  insert into public.folders (name, parent_id) values ('Cycling', s), ('Hiking', s), ('Training', s);
+  insert into public.folders (name, icon, position) values ('Culture', '🎨', 7) returning id into k;
+  insert into public.folders (name, parent_id) values ('Music', k), ('Art & Film', k);
+  insert into public.folders (name, icon, position) values
+    ('AI & Tech', '🤖', 3), ('Home & Interior', '🏡', 4), ('Work & Business', '💼', 6), ('Style & Grooming', '👔', 8), ('Humour', '😂', 9);
 end $$;

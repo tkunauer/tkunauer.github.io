@@ -19,8 +19,8 @@
 //   DELETE /items/:id
 //   POST   /import                  { entries: [{ url, collection }] }  (Instagram data export)
 //   POST   /queue/scrape            -> fetch captions + covers for up to 5 imported posts (free)
-//   POST   /folders                 { name, parent_id? }
-//   PATCH  /folders/:id             { name?, parent_id? }
+//   POST   /folders                 { name, parent_id?, icon?, position? }
+//   PATCH  /folders/:id             { name?, parent_id?, icon?, position? }   (icon: emoji on the topic tab; position: tab order)
 //   DELETE /folders/:id             (items and sub-folders move to the parent)
 //
 // Secrets (Project Settings -> Edge Functions -> Secrets):
@@ -198,17 +198,21 @@ async function ensureFolderPath(folders: Folder[], path: string): Promise<Folder
   return parent;
 }
 
-async function createFolder(b: { name?: string; parent_id?: string | null }) {
+const cleanIcon = (v: unknown) => (typeof v === "string" && v.trim() ? Array.from(v.trim()).slice(0, 4).join("") : null);
+
+async function createFolder(b: { name?: string; parent_id?: string | null; icon?: string | null; position?: number | null }) {
   const name = (b.name ?? "").trim().slice(0, 80);
   if (!name) throw new Error("Folder name is required");
-  const { data, error } = await db.from("folders").insert({ name, parent_id: b.parent_id || null }).select().single();
+  const { data, error } = await db.from("folders").insert({ name, parent_id: b.parent_id || null, icon: cleanIcon(b.icon), position: Number.isFinite(b.position) ? Math.round(Number(b.position)) : null }).select().single();
   if (error) throw error;
   return data;
 }
 
-async function updateFolder(id: string, b: { name?: string; parent_id?: string | null }) {
+async function updateFolder(id: string, b: { name?: string; parent_id?: string | null; icon?: string | null; position?: number | null }) {
   const patch: Record<string, unknown> = {};
   if (typeof b.name === "string" && b.name.trim()) patch.name = b.name.trim().slice(0, 80);
+  if ("icon" in b) patch.icon = cleanIcon(b.icon);
+  if ("position" in b) patch.position = Number.isFinite(b.position) ? Math.round(Number(b.position)) : null;
   if ("parent_id" in b) {
     if (b.parent_id && (await isDescendant(b.parent_id, id))) throw new Error("A folder can't be moved into itself");
     patch.parent_id = b.parent_id || null;

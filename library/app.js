@@ -56,14 +56,16 @@
   let pollUntil = 0;
 
   const byId = () => new Map(folders.map((f) => [f.id, f]));
-  function childrenOf(id) { return folders.filter((f) => (f.parent_id || null) === (id || null)).sort((a, b) => a.name.localeCompare(b.name)); }
+  // Topics (top level) follow their tab order; categories inside are alphabetical.
+  const byPosition = (a, b) => (a.position ?? 1e9) - (b.position ?? 1e9) || a.name.localeCompare(b.name);
+  function childrenOf(id) { return folders.filter((f) => (f.parent_id || null) === (id || null)).sort(id ? (a, b) => a.name.localeCompare(b.name) : byPosition); }
   function pathOf(id) {
     const map = byId(); const out = [];
     let cur = id ? map.get(id) : null; let guard = 0;
     while (cur && guard++ < 50) { out.unshift(cur); cur = cur.parent_id ? map.get(cur.parent_id) : null; }
     return out;
   }
-  function pathLabel(id) { return id ? pathOf(id).map((f) => f.name).join(' › ') : 'Inbox'; }
+  function pathLabel(id) { return id ? pathOf(id).map((f) => f.name).join(' › ') : 'To sort'; }
   function descendantIds(id) {
     const out = new Set([id]); let added = true;
     while (added) { added = false; folders.forEach((f) => { if (f.parent_id && out.has(f.parent_id) && !out.has(f.id)) { out.add(f.id); added = true; } }); }
@@ -128,8 +130,6 @@
     more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
-    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
-    inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>',
     ask: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.2"/><path d="M12 16.5h.01"/></svg>',
     play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
     gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
@@ -158,6 +158,7 @@
   window.addEventListener('hashchange', () => {
     const kind = route().kind;
     if (!keepQuery && kind !== 'item' && lastKind !== 'item') query = '';
+    if (kind !== 'item' && lastKind !== 'item') courseFilter = '';
     keepQuery = false; lastKind = kind;
     closeSheets(); render(); window.scrollTo(0, 0);
   });
@@ -175,38 +176,84 @@
     renderMain(r);
   }
 
+  /* ---------- topics (tabs) and categories ----------
+   * Top-level folders are topics and get a tab each, like the sections of a news app.
+   * Folders inside a topic are its categories (chips under the tabs, like boards → sections
+   * on Pinterest); recipes can also be narrowed by course, like in recipe apps. */
+  const ICON_GUESS = [
+    [/cook|kitchen|cuisine|recipe|rezept|koch|küche|food|essen|backen|baking/i, '🍳'],
+    [/travel|reise|places|trip|urlaub/i, '✈️'],
+    [/\bai\b|\bki\b|tech|\bit\b|cod(e|ing)|develop|software|programm/i, '🤖'],
+    [/home|interior|wohn|deko|garden|garten/i, '🏡'],
+    [/sport|fitness|training|cycl|bike|\brad|hik|wander|running|outdoor/i, '🚴'],
+    [/style|fashion|mode\b|groom/i, '👔'],
+    [/work|business|job|career|arbeit|beruf/i, '💼'],
+    [/music|musik|\bart\b|kunst|film|cultur|kultur|book|bücher/i, '🎨'],
+    [/humou?r|meme|funny|lustig/i, '😂'],
+    [/news|nachricht/i, '📰'],
+    [/kid|kinder|family|familie|baby/i, '🧸'],
+    [/money|finanz|financ|invest/i, '💶'],
+    [/health|gesund/i, '🌿'],
+  ];
+  function topicIcon(f) {
+    if (f && f.icon) return f.icon;
+    const m = f && ICON_GUESS.find(([re]) => re.test(f.name));
+    return m ? m[1] : '📁';
+  }
+  function topOf(id) { return id ? pathOf(id)[0] || null : null; }
+  const COURSE_ORDER = ['Frühstück', 'Vorspeise', 'Suppe', 'Zwischengang', 'Hauptgang', 'Beilage', 'Snack', 'Dessert', 'Getränk'];
+  let courseFilter = ''; // recipes in a topic narrowed to one course; reset when you switch page
+
+  function centerActive(row) {
+    requestAnimationFrame(() => {
+      const on = row.querySelector('.on');
+      if (on) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
+    });
+  }
+
+  function topicTabs(active) {
+    const inbox = items.filter((i) => !i.folder_id).length;
+    const tab = (href, ico, label, on, count) => h('a', { class: 'tab' + (on ? ' on' : ''), href, 'aria-current': on ? 'page' : null },
+      h('span', { class: 'tab-ico', 'aria-hidden': 'true', text: ico }), h('span', { text: label }),
+      count ? h('span', { class: 'tab-count', text: count }) : null);
+    const row = h('nav', { class: 'tabs', 'aria-label': 'Topics' },
+      tab('#/', '🏠', 'Overview', active === 'home'),
+      inbox ? tab('#/inbox', '📥', 'To sort', active === 'inbox', inbox) : null,
+      childrenOf(null).map((t) => tab('#/folder/' + t.id, topicIcon(t), t.name, active === t.id)),
+      h('button', { class: 'tab add', type: 'button', 'aria-label': 'New topic', onclick: () => createFolder(null) }, '+'));
+    centerActive(row);
+    return row;
+  }
+
   function renderMain(r) {
     app.textContent = '';
-    const inFolder = r.kind === 'folder' && r.id && byId().get(r.id);
+    const folder = r.kind === 'folder' && r.id ? byId().get(r.id) : null;
     const isInbox = r.kind === 'inbox';
-    const folder = inFolder ? byId().get(r.id) : null;
-
     const isTaste = r.kind === 'taste';
-    const title = folder ? folder.name : isInbox ? 'Inbox' : isTaste ? 'What we like' : 'Our Library';
-    const parentHash = folder ? (folder.parent_id ? '#/folder/' + folder.parent_id : '#/') : '#/';
-    const searchInput = h('input', { type: 'search', placeholder: 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
+    const top = folder ? topOf(folder.id) : null;
+    const title = top ? top.name : isInbox ? 'To sort' : isTaste ? 'What we like' : 'Our Library';
+    const searchInput = h('input', { type: 'search', placeholder: top ? 'Search in ' + top.name + '…' : 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
     searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
 
-    const header = h('header', { class: 'topbar' },
+    const header = h('header', { class: 'topbar' + (isTaste ? '' : ' with-tabs') },
       h('div', { class: 'topbar-row' },
-        (folder || isInbox || isTaste) ? h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => go(parentHash) }, icon('back')) : null,
-        h('div', { style: 'flex:1;min-width:0' },
-          h('h1', { text: title }),
-          folder && folder.parent_id ? h('div', { class: 'crumbs', text: pathLabel(folder.parent_id) }) : null),
-        folder ? h('button', { class: 'icon-btn', 'aria-label': 'Folder options', onclick: () => folderMenu(folder) }, icon('more')) : null,
-        !folder && !isInbox && !isTaste && inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
-        !folder && !isInbox && !isTaste ? h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear')) : null),
-      h('div', { class: 'search' }, icon('search'), searchInput));
+        isTaste ? h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => go('#/') }, icon('back')) : null,
+        h('h1', null, top ? h('span', { class: 'h-ico', 'aria-hidden': 'true', text: topicIcon(top) }) : null, title),
+        folder ? h('button', { class: 'icon-btn', 'aria-label': 'Options for ' + folder.name, onclick: () => folderMenu(folder) }, icon('more')) : null,
+        !isTaste && inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
+        !isTaste ? h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear')) : null),
+      h('div', { class: 'search' }, icon('search'), searchInput),
+      isTaste ? null : topicTabs(top ? top.id : isInbox ? 'inbox' : 'home'));
 
     const list = h('main', { id: 'list' });
     app.append(header, list, h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder ? folder.id : null) }, icon('plus')));
 
     function renderList() {
       list.textContent = '';
-      if (query.trim()) return renderSearch(list, query.trim());
+      if (query.trim()) return renderSearch(list, query.trim(), top);
       if (isInbox) return renderItems(list, items.filter((i) => !i.folder_id), 'Nothing waiting to be sorted.');
       if (isTaste) return renderTaste(list);
-      if (folder) return renderFolder(list, folder);
+      if (folder) return renderTopic(list, folder, renderList);
       renderHome(list);
     }
     renderList();
@@ -214,13 +261,11 @@
 
   function folderTile(f) {
     const n = countIn(f.id);
+    const top = topOf(f.id);
     return h('button', { class: 'folder', onclick: () => go('#/folder/' + f.id) },
-      h('span', { class: 'ico' }, icon('folder')),
-      h('span', { style: 'min-width:0' }, h('div', { class: 'name', text: f.name }), h('div', { class: 'count', text: n + (n === 1 ? ' item' : ' items') })));
-  }
-  function addFolderTile(parentId) {
-    return h('button', { class: 'folder add', onclick: () => createFolder(parentId) },
-      h('span', { class: 'ico' }, icon('plus')), h('span', { class: 'name', text: 'New folder' }));
+      h('span', { class: 'ico emoji', 'aria-hidden': 'true', text: topicIcon(top) }),
+      h('span', { style: 'min-width:0' }, h('div', { class: 'name', text: f.name }),
+        h('div', { class: 'count', text: (f.parent_id ? pathLabel(f.parent_id) + ' · ' : '') + n + (n === 1 ? ' item' : ' items') })));
   }
 
   function instagramButton() {
@@ -230,45 +275,112 @@
       h('span', null, h('strong', { text: 'Instagram' }), h('small', { text: chrome ? 'Opens in Chrome – without Focus' : 'Search without the feed · Instagram Focus' })));
   }
 
+  // A topic on the overview: a little mosaic of its latest covers, like a board.
+  function topicCard(t) {
+    const ids = descendantIds(t.id);
+    const inside = items.filter((i) => i.folder_id && ids.has(i.folder_id));
+    const subs = childrenOf(t.id);
+    const covers = inside.map((i) => coverUrl(i.cover_path)).filter(Boolean).slice(0, 3);
+    const mosaic = h('div', { class: 'mosaic' + (covers.length ? '' : ' none') });
+    if (covers.length) for (let k = 0; k < 3; k++) mosaic.append(covers[k] ? h('img', { src: covers[k], alt: '', loading: 'lazy' }) : h('span'));
+    else mosaic.append(h('span', { class: 'big-ico', 'aria-hidden': 'true', text: topicIcon(t) }));
+    return h('button', { class: 'topic', onclick: () => go('#/folder/' + t.id) }, mosaic,
+      h('div', { class: 'topic-meta' },
+        h('div', { class: 'name' }, h('span', { 'aria-hidden': 'true', text: topicIcon(t) + ' ' }), t.name),
+        h('div', { class: 'count', text: inside.length + ' saved' + (subs.length ? ' · ' + subs.length + (subs.length === 1 ? ' category' : ' categories') : '') })));
+  }
+
   function renderHome(list) {
     const inbox = items.filter((i) => !i.folder_id);
-    list.append(instagramButton());
-    list.append(h('div', { class: 'section-title' }, 'Folders'));
-    const grid = h('div', { class: 'folders' });
-    if (inbox.length) grid.append(h('button', { class: 'folder inbox', onclick: () => go('#/inbox') },
-      h('span', { class: 'ico' }, icon('inbox')),
-      h('span', null, h('div', { class: 'name', text: 'Inbox' }), h('div', { class: 'count', text: inbox.length + ' to sort' }))));
-    childrenOf(null).forEach((f) => grid.append(folderTile(f)));
-    grid.append(addFolderTile(null));
-    list.append(grid);
-
-    if (isDemo()) list.prepend(h('div', { class: 'demo-banner' }, h('span', { text: 'Demo with sample posts' }), h('button', { class: 'linkish', text: 'Leave', onclick: leaveDemo })));
+    if (isDemo()) list.append(h('div', { class: 'demo-banner' }, h('span', { text: 'Demo with sample posts' }), h('button', { class: 'linkish', text: 'Leave', onclick: leaveDemo })));
     const fresh = items.filter(isNew).length;
     if (fresh) list.append(h('div', { class: 'panel claude' },
       h('p', { style: 'margin:0 0 10px' }, h('strong', { text: fresh + (fresh === 1 ? ' post isn’t' : ' posts aren’t') + ' analysed yet.' }),
         inApp() ? ' The assistant sorts them, writes up recipes and adds the chef’s notes.' : ' Claude sorts them, writes up recipes and adds the chef’s notes – via the Claude app.'),
       inApp() ? analyseAllBtn() : askClaudeBtn('Analyse in Claude', ASK_ANALYSE)));
+
+    list.append(h('div', { class: 'section-title' }, 'Topics'));
+    const grid = h('div', { class: 'topics' });
+    if (inbox.length) grid.append(h('button', { class: 'topic inbox', onclick: () => go('#/inbox') },
+      h('div', { class: 'mosaic none' }, h('span', { class: 'big-ico', 'aria-hidden': 'true', text: '📥' })),
+      h('div', { class: 'topic-meta' }, h('div', { class: 'name', text: 'To sort' }), h('div', { class: 'count', text: inbox.length + ' not in a topic yet' }))));
+    childrenOf(null).forEach((t) => grid.append(topicCard(t)));
+    grid.append(h('button', { class: 'topic add', onclick: () => createFolder(null) },
+      h('div', { class: 'mosaic none' }, h('span', { class: 'big-ico', html: ICON.plus })),
+      h('div', { class: 'topic-meta' }, h('div', { class: 'name', text: 'New topic' }), h('div', { class: 'count', text: 'Gets its own tab' }))));
+    list.append(grid);
+
+    list.append(instagramButton());
     if (inApp()) list.append(askBar());
     list.append(tasteStrip());
-
     list.append(h('div', { class: 'section-title' }, 'Recently saved'));
     if (!items.length) {
       list.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing saved yet' }),
         'Tap + to save an Instagram post or any recipe link, or use the “Save to our library” shortcut from the Share menu.'));
-    } else renderItems(list, items.slice(0, 12), '', true);
+    } else renderShelf(list, items.slice(0, 12));
   }
 
-  function renderFolder(list, folder) {
-    const subs = childrenOf(folder.id);
-    list.append(h('div', { class: 'section-title' }, 'Folders'));
-    const grid = h('div', { class: 'folders' });
-    subs.forEach((f) => grid.append(folderTile(f)));
-    grid.append(addFolderTile(folder.id));
-    list.append(grid);
-    const own = items.filter((i) => i.folder_id === folder.id);
-    const nested = subs.length ? items.filter((i) => i.folder_id && i.folder_id !== folder.id && descendantIds(folder.id).has(i.folder_id)) : [];
-    list.append(h('div', { class: 'section-title' }, 'Saved here'));
-    renderItems(list, own, nested.length ? 'Nothing directly in this folder – open a sub-folder above.' : 'Empty. Tap + to save something here.');
+  function subChip(label, on, onclick, count) {
+    return h('button', { class: 'subchip' + (on ? ' on' : '') + (count === 0 ? ' quiet' : ''), type: 'button', 'aria-pressed': on ? 'true' : 'false', onclick },
+      label, count ? h('span', { class: 'n', text: count }) : null);
+  }
+
+  function renderTopic(list, folder, rerender) {
+    const path = pathOf(folder.id); // [topic, …, this folder]
+    // One row of category chips per level, so you always see where you are and what's next to it.
+    path.forEach((parent, lvl) => {
+      const kids = childrenOf(parent.id);
+      const next = path[lvl + 1];
+      if (!kids.length && lvl > 0) return;
+      const row = h('div', { class: 'subnav' + (lvl ? ' deeper' : ''), role: 'navigation', 'aria-label': lvl ? 'Categories in ' + parent.name : 'Categories' },
+        kids.length ? subChip(lvl ? 'All ' + parent.name : 'All', !next, () => go('#/folder/' + parent.id)) : null,
+        kids.map((k) => subChip(k.name, next && next.id === k.id, () => go('#/folder/' + k.id), countIn(k.id))),
+        h('button', { class: 'subchip add', type: 'button', onclick: () => createFolder(parent.id) }, kids.length ? '+ New' : '+ Add a category'));
+      list.append(row); centerActive(row);
+    });
+
+    const ids = descendantIds(folder.id);
+    let scope = items.filter((i) => i.folder_id && ids.has(i.folder_id));
+
+    // Recipes: narrow by course (starter, main, dessert…), whichever folder they sit in.
+    const courses = {};
+    scope.forEach((i) => { const c = i.chef && i.chef.course; if (c) courses[c] = (courses[c] || 0) + 1; });
+    const names = Object.keys(courses).sort((a, b) => (COURSE_ORDER.indexOf(a) + 1 || 99) - (COURSE_ORDER.indexOf(b) + 1 || 99));
+    if (courseFilter && !courses[courseFilter]) courseFilter = '';
+    if (names.length >= 2) {
+      const row = h('div', { class: 'facets', role: 'group', 'aria-label': 'Course' },
+        h('span', { class: 'facet-label', text: 'Course' }),
+        subChip('Any', !courseFilter, () => { courseFilter = ''; rerender(); }),
+        names.map((c) => subChip(c, courseFilter === c, () => { courseFilter = courseFilter === c ? '' : c; rerender(); }, courses[c])));
+      list.append(row); centerActive(row);
+    }
+    if (courseFilter) scope = scope.filter((i) => i.chef && i.chef.course === courseFilter);
+
+    if (!scope.length) {
+      list.append(h('div', { class: 'empty' }, h('strong', { text: courseFilter ? 'No ' + courseFilter + ' here yet' : 'Nothing in ' + folder.name + ' yet' }),
+        courseFilter ? '' : 'Tap + to save something here, or let the AI sort new posts in.'));
+      return;
+    }
+    const kids = childrenOf(folder.id);
+    if (!kids.length) return renderItems(list, scope, '');
+    // With categories inside: one shelf per category (swipe sideways), then what isn't in one yet.
+    kids.forEach((k) => {
+      const kIds = descendantIds(k.id);
+      const its = scope.filter((i) => kIds.has(i.folder_id));
+      if (its.length) renderShelf(list, its, k.name, () => go('#/folder/' + k.id));
+    });
+    const direct = scope.filter((i) => i.folder_id === folder.id);
+    if (direct.length) renderShelf(list, direct, 'Not in a category yet');
+  }
+
+  function renderShelf(list, arr, title, seeAll) {
+    if (title) list.append(h('div', { class: 'section-title shelf-title' },
+      h('span', null, title, h('span', { class: 'n', text: ' · ' + arr.length })),
+      seeAll ? h('button', { class: 'link-btn', onclick: seeAll }, 'See all ›') : null));
+    const row = h('div', { class: 'shelf' });
+    arr.slice(0, 15).forEach((i) => row.append(itemCard(i, !title)));
+    if (seeAll && arr.length > 15) row.append(h('button', { class: 'card more', onclick: seeAll }, 'See all ' + arr.length));
+    list.append(row);
   }
 
   function matches(i, q) {
@@ -282,14 +394,17 @@
     return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
   }
 
-  function renderSearch(list, q) {
-    const folderHits = folders.filter((f) => f.name.toLowerCase().includes(q.toLowerCase()));
+  function renderSearch(list, q, top) {
+    const inTop = top ? descendantIds(top.id) : null;
+    if (top) list.append(h('div', { class: 'scope' }, h('span', { text: 'Searching in ' + topicIcon(top) + ' ' + top.name }),
+      h('button', { class: 'linkish', text: 'Search everywhere', onclick: () => { keepQuery = true; go('#/'); } })));
+    const folderHits = folders.filter((f) => f.name.toLowerCase().includes(q.toLowerCase()) && (!inTop || inTop.has(f.id)));
     if (folderHits.length) {
       list.append(h('div', { class: 'section-title' }, 'Folders'));
       const g = h('div', { class: 'folders' }); folderHits.forEach((f) => g.append(folderTile(f))); list.append(g);
     }
     list.append(h('div', { class: 'section-title' }, 'In your library'));
-    renderItems(list, items.filter((i) => matches(i, q)), 'Nothing saved matches “' + q + '”.', true);
+    renderItems(list, items.filter((i) => matches(i, q) && (!inTop || (i.folder_id && inTop.has(i.folder_id)))), 'Nothing saved matches “' + q + '”' + (top ? ' in ' + top.name : '') + '.', true);
 
     const short = '“' + (q.length > 40 ? q.slice(0, 40) + '…' : q) + '”';
     list.append(h('div', { class: 'panel claude' },
@@ -336,7 +451,7 @@
         i.source === 'instagram' ? h('span', { class: 'play' }, icon('play')) : null),
       h('div', { class: 'meta' },
         h('div', { class: 'title', text: i.title || (isBusy(i) ? 'Reading the post…' : hostOf(i.url)) }),
-        h('div', { class: 'sub', text: showPath ? pathLabel(i.folder_id) + (i.auto_filed && i.folder_id ? ' · sorted by AI' : '') : (i.author ? '@' + i.author.replace(/^@/, '') : hostOf(i.url)) })));
+        h('div', { class: 'sub', text: showPath ? (i.folder_id ? topicIcon(topOf(i.folder_id)) + ' ' : '') + pathLabel(i.folder_id) + (i.auto_filed && i.folder_id ? ' · sorted by AI' : '') : (i.author ? '@' + i.author.replace(/^@/, '') : hostOf(i.url)) })));
   }
 
   function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } }
@@ -363,7 +478,7 @@
   function folderOptions(selected, includeAuto) {
     const opts = [];
     if (includeAuto) opts.push(h('option', { value: '__auto', text: 'Let the AI choose' }));
-    opts.push(h('option', { value: '', text: 'Inbox' }));
+    opts.push(h('option', { value: '', text: 'To sort (no topic yet)' }));
     const walk = (parent, depth) => childrenOf(parent).forEach((f) => {
       opts.push(h('option', { value: f.id, text: '  '.repeat(depth) + f.name, selected: f.id === selected }));
       walk(f.id, depth + 1);
@@ -398,8 +513,8 @@
     } },
       h('label', { class: 'field', text: 'Link to a post, reel or recipe page' }),
       h('div', { class: 'row', style: 'flex-wrap:nowrap' }, url, paste),
-      h('label', { class: 'field', text: 'Folder' }), folder,
-      h('div', { class: 'hint', text: 'With “Let the AI choose”, it goes into the best matching folder (or the Inbox).' }),
+      h('label', { class: 'field', text: 'Topic & category' }), folder,
+      h('div', { class: 'hint', text: 'With “Let the AI choose”, it goes into the best matching topic and category (or “To sort”).' }),
       h('label', { class: 'field', text: 'Note' }), note,
       h('div', { style: 'margin-top:20px' }, save));
     const s = sheet('Save a link', form);
@@ -408,28 +523,59 @@
 
   /* ---------- folders ---------- */
   async function createFolder(parentId) {
-    const name = prompt(parentId ? 'New folder inside “' + byId().get(parentId).name + '”' : 'New folder name');
+    const parent = parentId ? byId().get(parentId) : null;
+    const name = prompt(parent ? 'New category in “' + parent.name + '”, e.g. “Desserts” or “Italian”' : 'New topic – it gets its own tab, e.g. “Cooking”, “Travel” or “AI & Tech”');
     if (!name || !name.trim()) return;
-    try { const f = await api('POST', '/folders', { name: name.trim(), parent_id: parentId }); folders.push(f); render(); }
-    catch (e) { toast(e.message); }
+    try {
+      const body = { name: name.trim(), parent_id: parentId };
+      if (!parentId) body.position = childrenOf(null).reduce((m, t) => Math.max(m, t.position || 0), 0) + 1;
+      const f = await api('POST', '/folders', body);
+      folders.push(f); store.set(CACHE_KEY, { folders, items, asks, ai: aiMode, taste });
+      if (!parentId) go('#/folder/' + f.id); else render();
+      toast(parentId ? 'Category added' : 'Topic added – change its icon under •••');
+    } catch (e) { toast(e.message); }
   }
 
   function folderMenu(folder) {
+    const isTopic = !folder.parent_id;
+    const kind = isTopic ? 'topic' : 'category';
     const s = sheet(folder.name, h('div', null,
       h('div', { class: 'row', style: 'flex-direction:column;align-items:stretch' },
         h('button', { class: 'btn secondary', text: 'Rename', onclick: async () => {
-          const name = prompt('Rename folder', folder.name);
+          const name = prompt('Rename ' + kind, folder.name);
           if (!name || !name.trim()) return;
           try { await api('PATCH', '/folders/' + folder.id, { name: name.trim() }); s.close(); await refresh(); } catch (e) { toast(e.message); }
         } }),
-        h('button', { class: 'btn secondary', text: 'Add a sub-folder', onclick: () => { s.close(); createFolder(folder.id); } }),
-        h('button', { class: 'btn secondary', text: 'Move into another folder', onclick: () => { s.close(); pickFolder('Move “' + folder.name + '” into…', folder.parent_id, async (target) => {
+        isTopic ? h('button', { class: 'btn secondary', text: 'Change icon (' + topicIcon(folder) + ')', onclick: async () => {
+          const ico = prompt('Icon for “' + folder.name + '” – type or paste one emoji', topicIcon(folder));
+          if (ico == null) return;
+          try { await api('PATCH', '/folders/' + folder.id, { icon: ico.trim() || null }); s.close(); await refresh(); } catch (e) { toast(e.message); }
+        } }) : null,
+        isTopic ? h('div', { class: 'row', style: 'flex-wrap:nowrap' },
+          h('button', { class: 'btn secondary', style: 'flex:1', text: '‹ Tab further left', onclick: () => { s.close(); moveTopic(folder, -1); } }),
+          h('button', { class: 'btn secondary', style: 'flex:1', text: 'Tab further right ›', onclick: () => { s.close(); moveTopic(folder, 1); } })) : null,
+        h('button', { class: 'btn secondary', text: 'Add a category inside', onclick: () => { s.close(); createFolder(folder.id); } }),
+        h('button', { class: 'btn secondary', text: isTopic ? 'Move into another topic' : 'Move to another topic or category', onclick: () => { s.close(); pickFolder('Move “' + folder.name + '” into…', folder.parent_id, async (target) => {
           try { await api('PATCH', '/folders/' + folder.id, { parent_id: target }); await refresh(); } catch (e) { toast(e.message); }
         }, descendantIds(folder.id)); } }),
-        h('button', { class: 'btn danger', text: 'Delete folder', onclick: async () => {
-          if (!confirm('Delete “' + folder.name + '”? Its posts and sub-folders move up one level, nothing is lost.')) return;
+        h('button', { class: 'btn danger', text: 'Delete ' + kind, onclick: async () => {
+          if (!confirm('Delete “' + folder.name + '”? Its posts and categories move up one level, nothing is lost.')) return;
           try { await api('DELETE', '/folders/' + folder.id); s.close(); go(folder.parent_id ? '#/folder/' + folder.parent_id : '#/'); await refresh(); } catch (e) { toast(e.message); }
         } }))));
+  }
+
+  // Tab order: swap with the neighbour, then save the positions that changed.
+  async function moveTopic(topic, dir) {
+    const order = childrenOf(null);
+    const i = order.findIndex((t) => t.id === topic.id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= order.length) return toast(dir < 0 ? 'Already the first tab' : 'Already the last tab');
+    [order[i], order[j]] = [order[j], order[i]];
+    const changed = order.map((t, k) => ({ t, pos: k + 1 })).filter(({ t, pos }) => t.position !== pos);
+    changed.forEach(({ t, pos }) => { t.position = pos; });
+    render();
+    try { await Promise.all(changed.map(({ t, pos }) => api('PATCH', '/folders/' + t.id, { position: pos }))); }
+    catch (e) { toast(e.message); refresh(); }
   }
 
   function pickFolder(title, current, onPick, exclude) {
@@ -438,7 +584,7 @@
       class: (id || null) === (current || null) ? 'current' : '', style: 'padding-left:' + (12 + depth * 18) + 'px',
       onclick: () => { s.close(); onPick(id); },
     }, label)));
-    add(null, 'Top level / Inbox', 0);
+    add(null, 'Top level (own tab) / To sort', 0);
     const walk = (parent, depth) => childrenOf(parent).forEach((f) => { if (exclude && exclude.has(f.id)) return; add(f.id, f.name, depth); walk(f.id, depth + 1); });
     walk(null, 1);
     const s = sheet(title, list);

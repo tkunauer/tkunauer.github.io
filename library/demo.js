@@ -28,13 +28,18 @@
 
   function seed() {
     const folders = [];
-    const F = (name, parent) => { const f = { id: uid(), name, parent_id: parent ? parent.id : null }; folders.push(f); return f; };
-    const rec = F('Recipes');
-    const asian = F('Asian', rec), curries = F('Curries & Noodles', rec), fish = F('Seafood & Fish', rec), meat = F('Meat & Poultry', rec);
-    const salads = F('Salads & Veg', rec), ital = F('Italian & Mediterranean', rec); F('Snacks & Sides', rec); F('Baking & Sweets', rec);
-    const travel = F('Travel & Places'); const arg = F('Argentina', travel); const vie = F('Vienna', travel);
-    const home = F('Home & Interior'); F('Style & Grooming'); F('Sport & Training'); const bike = F('Cycling & Hiking');
-    const ai = F('AI'); F('Work & Business'); F('Music'); F('Art, Film & Culture'); F('Humour & Memes');
+    let pos = 0;
+    const F = (name, parent, icon) => { const f = { id: uid(), name, parent_id: parent ? parent.id : null, icon: icon || null, position: parent ? null : ++pos }; folders.push(f); return f; };
+    const rec = F('Cooking', null, '🍳');
+    const austrian = F('Austrian & Alpine', rec), ital = F('Italian & Mediterranean', rec), asian = F('Asian', rec), curries = F('Curries & Noodles', rec);
+    const fish = F('Seafood & Fish', rec); F('Meat & Poultry', rec); const salads = F('Salads & Veg', rec); F('Snacks & Sides', rec); const sweets = F('Baking & Sweets', rec);
+    F('Sichuan', asian); F('Japanese', asian);
+    const travel = F('Travel & Places', null, '✈️'); const arg = F('Argentina', travel); const vie = F('Vienna', travel);
+    const ai = F('AI & Tech', null, '🤖'); const home = F('Home & Interior', null, '🏡');
+    const sport = F('Sport & Outdoors', null, '🚴'); const bike = F('Cycling', sport); F('Hiking', sport); F('Training', sport);
+    F('Work & Business', null, '💼');
+    const culture = F('Culture', null, '🎨'); F('Music', culture); F('Art & Film', culture);
+    F('Style & Grooming', null, '👔'); F('Humour', null, '😂');
     const chef = (o) => Object.assign({ refinement: 'solide', difficulty: 'mittel', active_time: null, course: 'Hauptgang', upgrades: [], local_seasonal: [], in_season_now: true, season_note: '', prep_ahead: [], storage_safety: [], leftovers: [], warnings: [], pairing: null }, o);
     const ig = (code) => ({ source: 'instagram', ig_code: code, url: 'https://www.instagram.com/reel/' + code + '/' });
     const items = [
@@ -48,7 +53,7 @@
           upgrades: ['Ein Löffel geröstetes Sesampaste in die Sauce – macht sie runder.', 'Mit einem 7-Minuten-Ei servieren.'],
           local_seasonal: [{ ingredient: 'Frühlingszwiebeln', suggestion: 'Im Winter Lauch aus dem Marchfeld, fein geschnitten und kurz angeröstet.' }],
           season_note: 'Ganzjährig, im Winter besonders gut.', prep_ahead: [{ what: 'Chiliöl', when: 'bis 2 Wochen vorher', how: 'im Glas, kühl und dunkel' }], pairing: 'Grüner Veltliner Federspiel, Wachau' }) }),
-      Object.assign(ig('DEMO2'), { id: uid(), folder_id: rec.id, auto_filed: true, title: 'Kärntner Kasnudeln', author: 'oma_kocht', cover_path: 'demo:dumplings', content_type: 'recipe', status: 'ready', created_at: daysAgo(3),
+      Object.assign(ig('DEMO2'), { id: uid(), folder_id: austrian.id, auto_filed: true, title: 'Kärntner Kasnudeln', author: 'oma_kocht', cover_path: 'demo:dumplings', content_type: 'recipe', status: 'ready', created_at: daysAgo(3),
         summary: 'Klassische Kasnudeln mit Topfen-Erdäpfel-Fülle, Minze und Kerbel, mit gebräunter Butter.', tags: ['kärnten', 'topfen', 'teigtaschen', 'hauptgang'],
         recipe: { servings: '4', total_time: '1 Std. 30 Min.', complete: true, notes: null, ingredients: [
           { quantity: '300 g', item: 'Weizenmehl', group: 'Teig' }, { quantity: '1', item: 'Ei', group: 'Teig' }, { quantity: '120 ml', item: 'lauwarmes Wasser', group: 'Teig' },
@@ -95,6 +100,14 @@
       Object.assign(ig('DEMO7'), { id: uid(), folder_id: home.id, auto_filed: true, title: 'Kleines Wohnzimmer größer wirken lassen', author: 'raumidee', cover_path: 'demo:sofa', content_type: 'tips', status: 'ready', created_at: daysAgo(25),
         summary: 'Fünf Tricks mit Licht, Spiegeln und niedrigen Möbeln.', tags: ['wohnzimmer', 'licht', 'interior'],
         tips: ['Vorhänge knapp unter der Decke aufhängen.', 'Ein großer Teppich statt mehrerer kleiner.', 'Indirektes Licht in drei Höhen.'] }),
+      Object.assign(ig('DEMO10'), { id: uid(), folder_id: sweets.id, auto_filed: true, title: 'Kaiserschmarrn mit Zwetschkenröster', author: 'oma_kocht', cover_path: 'demo:soup', content_type: 'recipe', status: 'ready', created_at: daysAgo(4),
+        summary: 'Fluffiger Kaiserschmarrn aus der Pfanne, karamellisiert, mit Zwetschkenröster.', tags: ['süßspeise', 'österreich', 'dessert'],
+        recipe: { servings: '2', total_time: '30 Min.', complete: true, notes: null, ingredients: [
+          { quantity: '4', item: 'Eier, getrennt', group: null }, { quantity: '120 g', item: 'Mehl', group: null }, { quantity: '250 ml', item: 'Milch', group: null },
+          { quantity: '2 EL', item: 'Zucker', group: null }, { quantity: '40 g', item: 'Butter', group: null }, { quantity: '1 Glas', item: 'Zwetschkenröster', group: null }],
+          steps: ['Dotter, Mehl und Milch glatt rühren.', 'Eiklar mit Zucker steif schlagen und unterheben.', 'In Butter anbacken, wenden, zerreißen.', 'Mit Zucker karamellisieren und mit Röster servieren.'] },
+        chef: chef({ verdict: 'Ein Klassiker, der vom luftigen Teig lebt. Schnell gemacht und immer ein Erfolg.', refinement: 'solide', difficulty: 'einfach', active_time: '20 Min.', course: 'Dessert',
+          upgrades: ['Ein Schuss Rum in die Rosinen.', 'Mit Staubzucker erst ganz am Ende bestreuen.'], season_note: 'Ganzjährig; Zwetschken frisch von August bis Oktober.', pairing: 'Ein Glas Ruster Ausbruch' }) }),
       Object.assign(ig('DEMO8'), { id: uid(), folder_id: bike.id, auto_filed: true, title: 'Rennradrunde rund um die Koralpe', author: 'kaernten.bike', cover_path: 'demo:bike', content_type: 'places', status: 'ready', created_at: daysAgo(30),
         summary: '95 km, 1.600 Höhenmeter, mit Einkehr auf der Weinebene.', tags: ['rennrad', 'koralpe', 'kärnten'],
         places: [{ name: 'Weinebene', city: 'Koralpe', area: 'Kärnten/Steiermark', kind: 'Pass', note: 'Einkehr im Alpengasthof.' }], tips: ['Im Uhrzeigersinn fahren – die Abfahrt ist schöner.'] }),
@@ -108,7 +121,7 @@
   }
 
   let db = null;
-  const KEY = 'library.demo';
+  const KEY = 'library.demo.v2'; // v2: topics with icons and categories
   function load() {
     if (db) return db;
     try { db = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { db = null; }
@@ -172,10 +185,10 @@
   function DEMO_TASTE() {
     const c = (u, area, saved, liked, commented) => ({ u, area, score: saved * 4 + liked * 1.5 + commented * 3, saved, liked, commented, searched: 0, following: true, library: 0, pinned: false, hidden: false });
     return {
-      creators: [c('notorious_foodie', 'Recipes', 14, 40, 2), c('gnocchi.nonna', 'Recipes', 9, 22, 0), c('wien.isst', 'Travel & Places', 6, 18, 1),
-        c('asado.argentino', 'Recipes', 5, 12, 0), c('ai.daily.tips', 'AI', 4, 9, 0), c('altbau.living', 'Home & Interior', 3, 15, 0),
-        c('koralpe.trails', 'Cycling & Hiking', 2, 6, 0), c('ba.eats', 'Travel & Places', 4, 3, 1)].sort((a, b) => b.score - a.score),
-      topics: [{ name: 'Recipes', weight: 300 }, { name: 'Travel & Places', weight: 80 }, { name: 'Cooking' }, { name: 'Pasta' }, { name: 'Vienna' }],
+      creators: [c('notorious_foodie', 'Cooking', 14, 40, 2), c('gnocchi.nonna', 'Cooking', 9, 22, 0), c('wien.isst', 'Travel & Places', 6, 18, 1),
+        c('asado.argentino', 'Cooking', 5, 12, 0), c('ai.daily.tips', 'AI & Tech', 4, 9, 0), c('altbau.living', 'Home & Interior', 3, 15, 0),
+        c('koralpe.trails', 'Sport & Outdoors', 2, 6, 0), c('ba.eats', 'Travel & Places', 4, 3, 1)].sort((a, b) => b.score - a.score),
+      topics: [{ name: 'Cooking', weight: 300 }, { name: 'Travel & Places', weight: 80 }, { name: 'Pasta' }, { name: 'Vienna' }],
       searches: ['karotten tomaten', 'parrilla buenos aires', 'one pot pasta'], imported_at: null,
       interests: [DEMO_INTEREST('Rennradfahren', 'Ich fange mit Rennradfahren an und will fitter und schneller werden.')],
     };
@@ -233,7 +246,7 @@
       if (method === 'DELETE') { db.items = db.items.filter((i) => i !== it); save(); return { ok: true }; }
     }
     if (parts[0] === 'folders') {
-      if (method === 'POST' && parts.length === 1) { const f = { id: uid(), name: String(body.name || 'New folder'), parent_id: body.parent_id || null }; db.folders.push(f); save(); return clone(f); }
+      if (method === 'POST' && parts.length === 1) { const f = { id: uid(), name: String(body.name || 'New folder'), parent_id: body.parent_id || null, icon: body.icon || null, position: body.position ?? null }; db.folders.push(f); save(); return clone(f); }
       const f = db.folders.find((x) => x.id === parts[1]);
       if (!f) throw new Error('Not found');
       if (method === 'PATCH') { Object.assign(f, body); save(); return clone(f); }
