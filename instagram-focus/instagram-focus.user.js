@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.6.0
+// @version      2.7.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -39,6 +39,7 @@
     ],
     interests: 'Kochen und Rezepte, Reisen, praktische AI-Tipps, Interior, Sport, News',
     filter: true,
+    autoPreview: true, // the result in the middle of the screen plays a short preview by itself
     recent: [],
     day: '',
     usedSeconds: 0,
@@ -322,6 +323,11 @@
     #igf-preview .igf-pv-row .igf-pv-save { background: #c96442; }
     #igf-preview .igf-pv-row .igf-pv-save.igf-done { background: #2f6f5e; }
     #igf-preview .igf-pv-row .igf-pv-close { flex: 0 0 48px; }
+    .igf-inline { position: absolute; inset: 0; z-index: 3; pointer-events: none; background: #000; overflow: hidden; }
+    .igf-inline video, .igf-inline img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .igf-inline .igf-pv-dots { position: absolute; left: 0; right: 0; top: 5px; display: flex; gap: 3px; padding: 0 6px; }
+    .igf-inline .igf-pv-dots span { flex: 1; height: 2px; border-radius: 2px; background: rgba(255,255,255,.4); }
+    .igf-inline .igf-pv-dots span.on { background: #fff; }
     .igf-favmark {
       position: absolute; left: 6px; top: 6px; z-index: 5; width: 24px; height: 24px; border-radius: 999px; pointer-events: none;
       background: rgba(201,100,66,.95); color: #fff; font: 700 14px/24px -apple-system, sans-serif; text-align: center;
@@ -512,6 +518,8 @@
     interests.value = s.interests || '';
     const filterOn = el('input', { type: 'checkbox', style: 'width:auto;margin-right:8px' });
     filterOn.checked = s.filter !== false;
+    const autoOn = el('input', { type: 'checkbox', style: 'width:auto;margin-right:8px' });
+    autoOn.checked = s.autoPreview !== false;
     const setup = el('textarea', { rows: '3', placeholder: conn ? 'Connected ✓ – paste a new code to change' : 'Paste the setup code from the Library app (Settings → Invite your partner)' });
     const msg = el('p', { class: 'igf-muted', style: 'margin-top:10px' });
 
@@ -522,6 +530,7 @@
       st.quick = quick.value.split('\n').map((q) => q.trim()).filter(Boolean).slice(0, 12);
       st.interests = interests.value.trim().slice(0, 600);
       st.filter = filterOn.checked;
+      st.autoPreview = autoOn.checked;
       if (setup.value.trim()) {
         try { saveConn(decodeSetup(setup.value)).then(() => renderHome()); } catch (err) { toast('That setup code doesn’t look right'); }
       }
@@ -548,6 +557,7 @@
         el('label', { text: 'Quick searches (one per line)' }), quick,
         el('label', { text: 'Your interests (the AI filter keeps results about these on profiles)' }), interests,
         el('label', { style: 'display:flex;align-items:center;color:inherit' }, [filterOn, 'Dim off-topic results with AI (about 0.01 cent per page)']),
+        el('label', { style: 'display:flex;align-items:center;color:inherit' }, [autoOn, 'Preview automatically: the result in the middle of the screen plays by itself (max. 20 per search)']),
         el('label', { text: 'Our Library setup code' }), setup,
         el('div', { style: 'margin-top:14px' }, [el('button', { type: 'submit', text: 'Save settings' })]),
         msg,
@@ -780,6 +790,11 @@
     for (const ch of String(code).slice(0, 11)) { const i = B64.indexOf(ch); if (i < 0) return null; id = id * 64n + BigInt(i); }
     return id.toString();
   }
+  const mediaCache = new Map(); // code -> Promise<data>
+  function fetchMediaCached(code) {
+    if (!mediaCache.has(code)) mediaCache.set(code, fetchMedia(code).catch((e) => { throw e; }));
+    return mediaCache.get(code);
+  }
   async function fetchMedia(code) {
     const id = mediaId(code);
     if (!id) throw new Error('bad code');
@@ -829,7 +844,7 @@
       if (ok) { save.classList.add('igf-done'); save.textContent = '✓ Saved'; scanTiles(); } else save.textContent = '＋ Save';
     });
     try {
-      data = await fetchMedia(code);
+      data = await fetchMediaCached(code);
     } catch (e) {
       // Fallback: Instagram's official embed player.
       if (!document.body.contains(wrap)) return;
@@ -884,6 +899,73 @@
     if (slides.length > 1) pvTimer = setInterval(show, 1700);
   }
 
+  // Automatic preview: only the result nearest the middle of the screen, after scrolling stops for a moment,
+  // and at most AUTO_MAX look-ups per search page – so it stays one calm request at a time.
+  const AUTO_MAX = 20, AUTO_DELAY = 700, SKIM = [0.04, 0.22, 0.4, 0.58, 0.76, 0.9];
+  let auto = { page: '', used: 0, cand: null, since: 0, active: null, stop: null };
+  function stopInline() {
+    if (auto.stop) auto.stop();
+    auto.stop = null; auto.active = null;
+  }
+  function centerTile() {
+    const vh = window.innerHeight, vw = window.innerWidth;
+    let best = null, bestD = Infinity;
+    document.querySelectorAll('a.igf-tile').forEach((a) => {
+      if (a.classList.contains('igf-off')) return;
+      const r = a.getBoundingClientRect();
+      if (r.width < 60 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) return;
+      const d = Math.hypot(r.left + r.width / 2 - vw / 2, r.top + r.height / 2 - vh / 2);
+      if (d < bestD) { bestD = d; best = a; }
+    });
+    return best;
+  }
+  function playInline(a, data) {
+    const slides = data.slides;
+    const isVideo = slides.length === 1 && slides[0].video;
+    if (!isVideo && slides.length < 2) return; // a single photo: the thumbnail already shows it
+    const box = el('div', { class: 'igf-inline' });
+    const dots = el('div', { class: 'igf-pv-dots' });
+    const setDots = (n, on) => { dots.textContent = ''; for (let i = 0; i < n; i++) dots.appendChild(el('span', { class: i === on ? 'on' : '' })); };
+    let timer = null;
+    if (isVideo) {
+      const v = el('video', { src: slides[0].video, muted: '', playsinline: '', autoplay: '', preload: 'auto' });
+      v.muted = true;
+      box.append(v, dots);
+      let step = 0;
+      const jump = () => {
+        if (!isFinite(v.duration) || !v.duration) return;
+        try { v.currentTime = SKIM[step] * v.duration; } catch (e) { /* ignore */ }
+        setDots(SKIM.length, step); step = (step + 1) % SKIM.length;
+      };
+      v.addEventListener('loadedmetadata', () => { jump(); v.play().catch(() => {}); });
+      timer = setInterval(jump, 1500);
+    } else {
+      const im = el('img', { alt: '' });
+      box.append(im, dots);
+      let i = 0;
+      const show = () => { im.src = slides[i].image || ''; setDots(slides.length, i); i = (i + 1) % slides.length; };
+      show(); timer = setInterval(show, 1500);
+    }
+    a.appendChild(box);
+    auto.stop = () => { clearInterval(timer); box.querySelectorAll('video').forEach((v) => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* ignore */ } }); box.remove(); };
+  }
+  function autoPreviewTick() {
+    const s = load();
+    const page = location.pathname + location.search;
+    if (page !== auto.page) { stopInline(); auto = { page, used: 0, cand: null, since: 0, active: null, stop: null }; }
+    if (s.autoPreview === false || !isGridPage() || document.getElementById('igf-preview') || document.getElementById('igf-root') || document.visibilityState !== 'visible') { stopInline(); return; }
+    const a = centerTile();
+    if (a !== auto.cand) { auto.cand = a; auto.since = Date.now(); }
+    if (a === auto.active) return;
+    if (!a || Date.now() - auto.since < AUTO_DELAY) return;
+    const code = codeOf(a.getAttribute('href'));
+    if (!code) return;
+    if (!mediaCache.has(code)) { if (auto.used >= AUTO_MAX) return; auto.used++; }
+    stopInline();
+    auto.active = a;
+    fetchMediaCached(code).then((data) => { if (auto.active === a && !auto.stop && document.body.contains(a)) playInline(a, data); }).catch(() => {});
+  }
+
   function loginVisible() {
     return !!document.querySelector('input[type="password"], input[name="password"], form#loginForm, a[href^="/accounts/login"][role="button"]')
       && !document.querySelector('a[href$="/saved/"], svg[aria-label="Home"], svg[aria-label="Startseite"]');
@@ -907,6 +989,7 @@
     update(true);
     setInterval(() => { if (classify(location.pathname).type === 'allow') { scanTiles(); renderSaveButton(); } }, 800);
     document.addEventListener('click', onVideoTap, true);
+    setInterval(autoPreviewTick, 300);
     setInterval(tick, 1000);
     // Instagram is a single-page app: catch in-app navigation quickly.
     let seen = location.href;
