@@ -61,7 +61,9 @@
       const data = await api('GET', '/library');
       folders = data.folders; items = data.items;
       store.set(CACHE_KEY, { folders, items });
-      render();
+      // Don't rebuild an open post (it would jump back to the top); only refresh the list behind it.
+      if (route().kind === 'item' && document.querySelector('.sheet')) renderMain({ kind: 'home' });
+      else render();
       schedulePoll();
     } catch (e) {
       toast(e.message === 'Failed to fetch' ? 'Offline – showing saved copy' : e.message);
@@ -224,7 +226,9 @@
       (i.tags || []).join(' '),
       i.recipe ? (i.recipe.ingredients || []).map((x) => x.item).join(' ') : '',
       (i.places || []).map((p) => [p.name, p.city, p.area, p.kind, p.note].join(' ')).join(' '),
-      (i.tips || []).join(' ')].join(' ').toLowerCase();
+      (i.tips || []).join(' '),
+      i.chef ? [i.chef.course, i.chef.difficulty, i.chef.refinement, i.chef.season_note, (i.chef.upgrades || []).join(' '),
+        (i.chef.local_seasonal || []).map((x) => x.ingredient + ' ' + x.suggestion).join(' ')].join(' ') : ''].join(' ').toLowerCase();
     return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
   }
 
@@ -427,6 +431,7 @@
     if (i.status === 'needs_caption' || i.status === 'error') body.append(captionPaster(i, true));
 
     if (i.recipe) body.append(recipePanel(i));
+    if (i.recipe && i.chef) body.append(chefPanel(i.chef));
     if (i.places && i.places.length) body.append(placesPanel(i.places));
     if (i.tips && i.tips.length) body.append(h('div', { class: 'panel' }, h('h3', { text: 'Tips' }), h('ul', { class: 'tips' }, i.tips.map((t) => h('li', { text: t })))));
 
@@ -473,6 +478,27 @@
     }
     if (r.notes) panel.append(h('p', { class: 'hint', text: r.notes }));
     return panel;
+  }
+
+  function chefPanel(c) {
+    const list = (title, arr, fn) => (arr && arr.length)
+      ? [h('div', { class: 'group-name', style: 'margin-top:14px', text: title }), h('ul', { class: 'tips' }, arr.map((x) => h('li', null, fn ? fn(x) : x)))]
+      : null;
+    return h('div', { class: 'panel chef' },
+      h('h3', null, 'Küchenchef', h('span', { class: 'chef-course', text: c.course })),
+      h('div', { class: 'chips', style: 'margin:0 0 10px' },
+        h('span', { class: 'chip', text: c.refinement }),
+        h('span', { class: 'chip', text: 'Aufwand: ' + c.difficulty + (c.active_time ? ' · ' + c.active_time + ' aktiv' : '') }),
+        h('span', { class: 'chip' + (c.in_season_now ? ' ok' : ' warn'), text: c.in_season_now ? 'Passt zur Saison' : 'Gerade nicht Saison' })),
+      h('p', { style: 'margin:0', text: c.verdict }),
+      (c.warnings && c.warnings.length) ? h('div', { class: 'notice', style: 'margin-bottom:0' }, c.warnings.map((w) => h('div', { text: '⚠︎ ' + w }))) : null,
+      list('Verfeinern', c.upgrades),
+      list('Regional & saisonal', c.local_seasonal, (x) => [h('b', { text: x.ingredient + ': ' }), x.suggestion]),
+      c.season_note ? h('p', { class: 'hint', text: c.season_note }) : null,
+      list('Vorbereiten', c.prep_ahead, (x) => [h('b', { text: x.when + ': ' }), x.what, x.how ? ' (' + x.how + ')' : '']),
+      list('Lagerung & Sicherheit', c.storage_safety),
+      list('Reste verwerten', c.leftovers),
+      c.pairing ? [h('div', { class: 'group-name', style: 'margin-top:14px', text: 'Dazu trinken' }), h('p', { style: 'margin:0', text: c.pairing })] : null);
   }
 
   function placesPanel(places) {

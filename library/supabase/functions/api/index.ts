@@ -164,7 +164,7 @@ async function createItem(b: { url?: string; text?: string; folder_id?: string |
 }
 
 async function updateItem(id: string, b: Record<string, unknown>) {
-  const allowed = ["folder_id", "title", "note", "caption", "recipe", "places", "tips", "summary"];
+  const allowed = ["folder_id", "title", "note", "caption", "recipe", "places", "tips", "summary", "chef"];
   const patch: Record<string, unknown> = {};
   for (const k of allowed) if (k in b) patch[k] = b[k];
   if ("folder_id" in patch) { patch.folder_id = patch.folder_id || null; patch.auto_filed = false; }
@@ -340,7 +340,7 @@ const Extraction = z.object({
     servings: z.string().nullable(),
     total_time: z.string().nullable(),
     ingredients: z.array(z.object({
-      quantity: z.string().nullable().describe("Amount and unit as written, e.g. '200 g', '2 tbsp'"),
+      quantity: z.string().nullable().describe("Amount in metric units, e.g. '200 g', '2 EL', '250 ml' (convert cups/oz/°F)"),
       item: z.string(),
       group: z.string().nullable().describe("Sub-heading such as 'Sauce', if the recipe has sections"),
     })),
@@ -356,15 +356,46 @@ const Extraction = z.object({
     note: z.string().nullable().describe("What to order / why it is recommended"),
   })).describe("Restaurants, shops, hotels or sights recommended in the post; empty if none"),
   tips: z.array(z.string()).describe("Key practical tips (travel, design, fashion…); empty if none"),
-  tags: z.array(z.string()).describe("3-6 lowercase search keywords, e.g. 'pasta', 'vegetarian', 'buenos aires'"),
+  tags: z.array(z.string()).describe("3-6 lowercase search keywords in German, e.g. 'pasta', 'vegetarisch', 'buenos aires'"),
   suggested_folder_id: z.string().nullable().describe("id of the best matching existing folder, or null if none fits"),
+  chef: z.object({
+    verdict: z.string().describe("2-3 ehrliche Sätze als Küchenchef: Was taugt das Rezept, was ist das Besondere, wo hakt es?"),
+    refinement: z.enum(["raffiniert", "solide", "eher langweilig"]),
+    difficulty: z.enum(["einfach", "mittel", "aufwendig"]),
+    active_time: z.string().nullable().describe("Aktive Arbeitszeit, z. B. '25 Min.'"),
+    course: z.enum(["Vorspeise", "Suppe", "Zwischengang", "Hauptgang", "Beilage", "Dessert", "Snack", "Frühstück", "Getränk"]),
+    upgrades: z.array(z.string()).describe("2-4 konkrete Verfeinerungen auf Restaurant-Niveau, machbar in einer Haushaltsküche, gern premium"),
+    local_seasonal: z.array(z.object({
+      ingredient: z.string(),
+      suggestion: z.string().describe("Regionale/saisonale Alternative oder Bezugsquelle in der Region, z. B. 'Lavanttaler Saibling statt Zuchtlachs'"),
+    })).describe("Regionale und saisonale Alternativen für die Region des Nutzers; leer wenn nicht sinnvoll"),
+    in_season_now: z.boolean().describe("Passen die Hauptzutaten zur aktuellen Saison in der Region?"),
+    season_note: z.string().describe("Wann das Gericht am besten passt, z. B. 'Ideal Mai bis Juli, wenn es Spargel aus der Region gibt'"),
+    prep_ahead: z.array(z.object({
+      what: z.string(),
+      when: z.string().describe("z. B. 'bis 2 Tage vorher', 'am Morgen'"),
+      how: z.string().nullable().describe("Lagerung bis dahin"),
+    })).describe("Was sich vorbereiten lässt"),
+    storage_safety: z.array(z.string()).describe("Lagerung und Lebensmittelsicherheit, z. B. Fisch für Rohverzehr vorher einfrieren; leer wenn nichts Relevantes"),
+    leftovers: z.array(z.string()).describe("Verwertung von Resten, z. B. übriges Eiweiß"),
+    warnings: z.array(z.string()).describe("Ehrliche Warnungen: zu aufwendig, nicht saisonal, riskant – jeweils mit Alternative; leer wenn keine"),
+    pairing: z.string().nullable().describe("Getränkebegleitung, bevorzugt österreichisch, z. B. 'Grüner Veltliner Smaragd aus der Wachau'"),
+  }).nullable().describe("Nur wenn recipe nicht null ist: Auswertung durch den Küchenchef"),
 });
 
-const SYSTEM = `You turn saved social-media posts and web pages into clean, structured notes for a private personal library.
+const CHEF_LOCATION = Deno.env.get("CHEF_LOCATION") ?? "Wolfsberg, Kärnten (Österreich)";
+
+const SYSTEM = `You turn saved social-media posts and web pages into clean, structured notes for a private personal library of a German-speaking couple.
 Work only from the provided caption/page text and image. Never invent ingredients, amounts, steps or places that are not there.
-If amounts are missing, leave quantity null. Keep ingredient and step text in the original language of the post.
+Write title, summary, recipe, tips and tags in German. Convert recipe amounts to metric units (g, ml, EL, TL, °C) and keep the meaning exact; if amounts are missing, leave quantity null.
 If the recipe is only hinted at (e.g. "recipe in bio", "full recipe in the video"), extract whatever is present and set complete=false.
-For suggested_folder_id choose from the provided folder list (use the most specific matching folder); return null if nothing fits well.`;
+For suggested_folder_id choose from the provided folder list (use the most specific matching folder); return null if nothing fits well.
+
+When the post contains a recipe, also fill "chef" as the couple's personal Küchenchef: a restaurant chef who keeps the effort doable in a normal home kitchen.
+The Küchenchef's standards: refined, nothing boring; local and seasonal products, happily a bit premium; as much as possible prepared ahead.
+The couple usually cooks in ${CHEF_LOCATION}: suggest regional products and sources from there (e.g. Lavanttal, Kärnten, Austria).
+Be honest when something is too elaborate, out of season or risky, and always give an alternative. Keep the chef's suggestions clearly separate from the original recipe: the recipe stays as published, ideas go into "chef".
+Write "chef" in German, compact and concrete. For posts without a recipe, set chef to null.`;
 
 async function processItem(id: string, pastedCaption: string | null) {
   try {
@@ -425,6 +456,7 @@ async function processItem(id: string, pastedCaption: string | null) {
         `Source: ${item.source === "instagram" ? "Instagram post" : "Web page"} – ${item.url}`,
         scraped.author ? `Author: ${scraped.author}` : "",
         item.note ? `Note from the person who saved it: ${item.note}` : "",
+        `Today: ${new Date().toLocaleDateString("de-AT", { timeZone: "Europe/Vienna", day: "numeric", month: "long", year: "numeric" })}`,
         `Existing folders (id: path):\n${folderList || "(none yet)"}`,
         scraped.jsonLdRecipe ? `Structured recipe data from the page (schema.org):\n${JSON.stringify(scraped.jsonLdRecipe).slice(0, 15000)}` : "",
         `Caption / page text:\n${(caption ?? "").slice(0, 15000)}`,
@@ -435,7 +467,8 @@ async function processItem(id: string, pastedCaption: string | null) {
       model: MODEL,
       max_tokens: 16000,
       system: SYSTEM,
-      output_config: { effort: "low", format: zodOutputFormat(Extraction) },
+      // "medium" leaves room for the Küchenchef's judgement (seasonality, upgrades) at about the same price.
+      output_config: { effort: "medium", format: zodOutputFormat(Extraction) },
       messages: [{ role: "user", content }],
     });
 
@@ -455,7 +488,8 @@ async function processItem(id: string, pastedCaption: string | null) {
       recipe: x.recipe,
       places: x.places,
       tips: x.tips,
-      tags: x.tags,
+      tags: x.recipe && x.chef ? Array.from(new Set([...x.tags, x.chef.course.toLowerCase()])) : x.tags,
+      chef: x.recipe ? x.chef : null,
       ...(item.auto_filed && !item.folder_id && validFolder ? { folder_id: validFolder } : {}),
       status: "ready",
       error: x.recipe && !x.recipe.complete ? "The recipe seems incomplete in the caption (maybe spoken in the video). You can add the missing parts by editing." : null,

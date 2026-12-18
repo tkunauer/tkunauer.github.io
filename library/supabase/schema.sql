@@ -33,6 +33,9 @@ create table if not exists public.items (
   created_at   timestamptz not null default now()
 );
 
+-- Küchenchef-Auswertung je Rezept (safe to re-run on an existing database).
+alter table public.items add column if not exists chef jsonb;
+
 create index if not exists items_folder_idx on public.items(folder_id);
 create index if not exists folders_parent_idx on public.folders(parent_id);
 
