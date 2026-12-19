@@ -760,6 +760,17 @@
   /* ================================================================ *
    * Sheets
    * ================================================================ */
+  // On a computer: Esc closes the top panel, “/” jumps to the search.
+  document.addEventListener('keydown', (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
+    if (e.key === 'Escape') {
+      const open = [...document.querySelectorAll('.sheet')].pop();
+      if (open) { e.preventDefault(); const b = open.querySelector('.topbar .icon-btn[aria-label=Close]'); if (b) b.click(); else { open.remove(); if (!document.querySelector('.sheet')) document.body.style.overflow = ''; } }
+      else if (typing) e.target.blur();
+    } else if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !document.querySelector('.sheet')) {
+      const q = document.querySelector('.search input'); if (q) { e.preventDefault(); q.focus(); }
+    }
+  });
   function closeSheets() { document.querySelectorAll('.sheet').forEach((s) => s.remove()); document.body.style.overflow = ''; }
   function sheet(title, body, opts) {
     opts = opts || {};
@@ -912,7 +923,9 @@
     }
   }
 
-  function fillItem(body, i) {
+  function fillItem(sheetBody, i) {
+    // Picture on the left and the text on the right on a wide screen; one column on the phone.
+    const body = h('div', { class: 'detail-main' });
     const src = coverUrl(i.cover_path);
     const media = h('div', { class: 'media' });
     const showPlayer = () => {
@@ -926,7 +939,7 @@
     } else if (src) {
       media.append(h('img', { src, alt: '' }));
     }
-    body.append(media);
+    sheetBody.append(h('div', { class: 'detail' }, h('div', { class: 'detail-side' }, media), body));
 
     body.append(h('div', { class: 'detail-title', text: i.title || (isBusy(i) ? 'Reading the post…' : hostOf(i.url)) }));
     body.append(h('div', { class: 'detail-sub' },
@@ -1098,6 +1111,8 @@
   }
 
   /* ---------- setup & settings ---------- */
+  // A link that connects another device in one go: …/library/#connect=<setup code>
+  const connectLink = (code) => location.origin + location.pathname + '#connect=' + encodeURIComponent(code);
   function encodeSetup(c) { return btoa(unescape(encodeURIComponent(JSON.stringify({ a: c.api, c: c.code })))); }
   function decodeSetup(s) {
     const o = JSON.parse(decodeURIComponent(escape(atob(s.trim()))));
@@ -1177,14 +1192,19 @@
     }
     const code = encodeSetup(config);
     const s = sheet('Settings', h('div', null,
-      h('div', { class: 'panel' }, h('h3', { text: 'Invite your partner' }),
-        h('p', { class: 'hint', style: 'margin-top:0', text: 'Send this setup code (e.g. via AirDrop or a message). On their phone: open the app → paste it.' }),
+      h('div', { class: 'panel' }, h('h3', { text: 'Add a phone or computer' }),
+        h('p', { class: 'hint', style: 'margin-top:0', text: 'For your partner’s phone or your laptop: send yourself this link (AirDrop, message, email) and open it there – it connects straight away. Keep it private, it works like a password.' }),
+        h('input', { class: 'input', readonly: true, value: connectLink(code) }),
+        h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn', text: 'Copy link', onclick: async () => {
+          try { await navigator.clipboard.writeText(connectLink(code)); toast('Copied'); } catch (e) { toast('Select the text and copy it'); }
+        } })),
+        h('p', { class: 'hint', text: 'Or paste this setup code into the app on the other device:' }),
         h('textarea', { class: 'input', rows: 3, readonly: true, text: code }),
-        h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn', text: 'Copy setup code', onclick: async () => {
+        h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn secondary', text: 'Copy setup code', onclick: async () => {
           try { await navigator.clipboard.writeText(code); toast('Copied'); } catch (e) { toast('Select the text and copy it'); }
         } }))),
       h('div', { class: 'panel' }, h('h3', { text: 'Instagram Focus' }),
-        h('p', { class: 'hint', style: 'margin-top:0' }, 'Search Instagram in Safari without the feed and save posts here with one tap. Install it once with the ', h('a', { href: '../instagram-focus/', target: '_blank' }, 'Instagram Focus guide'), ', then connect it:'),
+        h('p', { class: 'hint', style: 'margin-top:0' }, isIOS ? 'Search Instagram in Safari without the feed and save posts here with one tap. Install it once with the ' : 'Works on the computer too: install the free Tampermonkey extension for your browser (on a Mac with Safari: the Userscripts app), add the script with the ', h('a', { href: '../instagram-focus/', target: '_blank' }, 'Instagram Focus guide'), ', then connect it:'),
         h('a', { class: 'btn', href: igHref('https://www.instagram.com/#igf-setup=' + encodeURIComponent(code), true), target: '_blank', rel: 'noopener' }, 'Connect Instagram Focus'),
         isIOS ? browserChoice() : null),
       h('div', { class: 'panel' }, h('h3', { text: 'Save from the Share menu' }),
@@ -1754,6 +1774,12 @@
   /* ================================================================ *
    * Boot
    * ================================================================ */
+  const connectCode = (location.hash.match(/^#connect=(.+)$/) || [])[1];
+  if (connectCode) {
+    history.replaceState(null, '', location.pathname + '#/');
+    let c = null; try { c = decodeSetup(decodeURIComponent(connectCode)); } catch (e) { toast('That link doesn’t look right'); }
+    if (c && !(config && config.api === c.api && config.code === c.code)) { if (isDemo()) leaveDemo(); testAndSave(c, h('button')); }
+  }
   render();
   refresh();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
