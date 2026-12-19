@@ -20,7 +20,7 @@
 //   POST   /import                  { entries: [{ url, collection, caption?, author? }] }  (Instagram data export)
 //   POST   /queue/scrape            -> fetch captions + covers for up to 5 imported posts (free)
 //   POST   /folders                 { name, parent_id?, icon?, position? }
-//   PATCH  /folders/:id             { name?, parent_id?, icon?, position? }   (icon: emoji on the topic tab; position: tab order)
+//   PATCH  /folders/:id             { name?, parent_id?, icon?, position? }   (icon: key from the app's icon set; position: order in the menu)
 //   DELETE /folders/:id             (items and sub-folders move to the parent)
 //   GET    /events                  -> { prefs, finds, weekend, today, ai }  (starts the weekend preview on Thu–Sun)
 //   POST   /events/find             { q, city?, from?, to? } -> find  (live web search, needs the API key)
@@ -208,7 +208,8 @@ async function ensureFolderPath(folders: Folder[], path: string): Promise<Folder
   return parent;
 }
 
-const cleanIcon = (v: unknown) => (typeof v === "string" && v.trim() ? Array.from(v.trim()).slice(0, 4).join("") : null);
+// A key from the app's icon set ("cook", "travel" …); older rows may still hold an emoji.
+const cleanIcon = (v: unknown) => (typeof v === "string" && v.trim() ? (/^[a-z][a-z-]{0,23}$/.test(v.trim()) ? v.trim() : Array.from(v.trim()).slice(0, 4).join("")) : null);
 
 async function createFolder(b: { name?: string; parent_id?: string | null; icon?: string | null; position?: number | null }) {
   const name = (b.name ?? "").trim().slice(0, 80);
@@ -1035,7 +1036,7 @@ async function eventsFolder(): Promise<string | null> {
   const found = (tops ?? []).find((f) => /^(events?|veranstaltungen)$/i.test(f.name));
   if (found) return found.id;
   const position = Math.max(0, ...(tops ?? []).map((f) => f.position ?? 0)) + 1;
-  const { data } = await db.from("folders").insert({ name: "Events", icon: "🎉", position }).select().single();
+  const { data } = await db.from("folders").insert({ name: "Events", icon: "events", position }).select().single();
   return data?.id ?? null;
 }
 

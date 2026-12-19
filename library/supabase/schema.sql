@@ -116,16 +116,16 @@ do $$
 declare c uuid; t uuid; s uuid; k uuid;
 begin
   if exists (select 1 from public.folders) then return; end if;
-  insert into public.folders (name, icon, position) values ('Cooking', '🍳', 1) returning id into c;
+  insert into public.folders (name, icon, position) values ('Cooking', 'cook', 1) returning id into c;
   insert into public.folders (name, parent_id) values
     ('Austrian & Alpine', c), ('Italian & Mediterranean', c), ('Asian', c), ('Curries & Noodles', c),
     ('Seafood & Fish', c), ('Meat & Poultry', c), ('Salads & Veg', c), ('Snacks & Sides', c), ('Baking & Sweets', c);
-  insert into public.folders (name, icon, position) values ('Travel & Places', '✈️', 2) returning id into t;
+  insert into public.folders (name, icon, position) values ('Travel & Places', 'travel', 2) returning id into t;
   insert into public.folders (name, parent_id) values ('Argentina', t), ('Vienna', t);
-  insert into public.folders (name, icon, position) values ('Sport & Outdoors', '🚴', 6) returning id into s;
+  insert into public.folders (name, icon, position) values ('Sport & Outdoors', 'sport', 6) returning id into s;
   insert into public.folders (name, parent_id) values ('Cycling', s), ('Hiking', s), ('Training', s);
-  insert into public.folders (name, icon, position) values ('Culture', '🎨', 8) returning id into k;
+  insert into public.folders (name, icon, position) values ('Culture', 'culture', 8) returning id into k;
   insert into public.folders (name, parent_id) values ('Music', k), ('Art & Film', k);
   insert into public.folders (name, icon, position) values
-    ('Events', '🎉', 3), ('AI & Tech', '🤖', 4), ('Home & Interior', '🏡', 5), ('Work & Business', '💼', 7), ('Style & Grooming', '👔', 9);
+    ('Events', 'events', 3), ('AI & Tech', 'ai', 4), ('Home & Interior', 'home', 5), ('Work & Business', 'work', 7), ('Style & Grooming', 'style', 9);
 end $$;

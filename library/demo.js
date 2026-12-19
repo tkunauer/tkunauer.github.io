@@ -30,17 +30,17 @@
     const folders = [];
     let pos = 0;
     const F = (name, parent, icon) => { const f = { id: uid(), name, parent_id: parent ? parent.id : null, icon: icon || null, position: parent ? null : ++pos }; folders.push(f); return f; };
-    const rec = F('Cooking', null, '🍳');
+    const rec = F('Cooking', null, 'cook');
     const austrian = F('Austrian & Alpine', rec), ital = F('Italian & Mediterranean', rec), asian = F('Asian', rec), curries = F('Curries & Noodles', rec);
     const fish = F('Seafood & Fish', rec); F('Meat & Poultry', rec); const salads = F('Salads & Veg', rec); F('Snacks & Sides', rec); const sweets = F('Baking & Sweets', rec);
     F('Sichuan', asian); F('Japanese', asian);
-    const travel = F('Travel & Places', null, '✈️'); const arg = F('Argentina', travel); const vie = F('Vienna', travel);
-    const events = F('Events', null, '🎉');
-    const ai = F('AI & Tech', null, '🤖'); const home = F('Home & Interior', null, '🏡');
-    const sport = F('Sport & Outdoors', null, '🚴'); const bike = F('Cycling', sport); F('Hiking', sport); F('Training', sport);
-    F('Work & Business', null, '💼');
-    const culture = F('Culture', null, '🎨'); F('Music', culture); F('Art & Film', culture);
-    F('Style & Grooming', null, '👔');
+    const travel = F('Travel & Places', null, 'travel'); const arg = F('Argentina', travel); const vie = F('Vienna', travel);
+    const events = F('Events', null, 'events');
+    const ai = F('AI & Tech', null, 'ai'); const home = F('Home & Interior', null, 'home');
+    const sport = F('Sport & Outdoors', null, 'sport'); const bike = F('Cycling', sport); F('Hiking', sport); F('Training', sport);
+    F('Work & Business', null, 'work');
+    const culture = F('Culture', null, 'culture'); F('Music', culture); F('Art & Film', culture);
+    F('Style & Grooming', null, 'style');
     const chef = (o) => Object.assign({ refinement: 'solide', difficulty: 'mittel', active_time: null, course: 'Hauptgang', upgrades: [], local_seasonal: [], in_season_now: true, season_note: '', prep_ahead: [], storage_safety: [], leftovers: [], warnings: [], pairing: null }, o);
     const ig = (code) => ({ source: 'instagram', ig_code: code, url: 'https://www.instagram.com/reel/' + code + '/' });
     const items = [
