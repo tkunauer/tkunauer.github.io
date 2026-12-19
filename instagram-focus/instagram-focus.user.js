@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.12.0
+// @version      2.13.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.12.0'; // keep in sync with @version above
+  const VERSION = '2.13.0'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -233,51 +233,87 @@
     html.igf-covered, html.igf-covered body { overflow: hidden !important; }
 
     #igf-root, #igf-root * { box-sizing: border-box; }
+    /* Looks and feels like Instagram itself: white (or black), grey fields, blue buttons, round creator rings. */
     #igf-root {
-      --bg: #faf8f5; --card: #ffffff; --text: #1d1b19; --muted: #6b655e; --line: #e6e1da;
-      --accent: #2f6f5e; --accent-text: #ffffff; --chip: #efeae3;
-      position: fixed; inset: 0; z-index: 2147483646; overflow-y: auto;
+      --bg: #ffffff; --text: #000000; --muted: #737373; --line: #dbdbdb; --chip: #efefef; --chip-hover: #dbdbdb;
+      --accent: #0095f6; --accent-hover: #1877f2; --accent-text: #ffffff; --card: #ffffff;
+      position: fixed; inset: 0; z-index: 2147483646; overflow-y: auto; overscroll-behavior: contain;
       background: var(--bg); color: var(--text);
-      font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       -webkit-text-size-adjust: 100%;
     }
     @media (prefers-color-scheme: dark) {
-      #igf-root { --bg: #151413; --card: #1f1d1b; --text: #f2eee9; --muted: #a39b92; --line: #34302c;
-        --accent: #7cc4ad; --accent-text: #10201b; --chip: #2a2724; }
+      #igf-root { --bg: #000000; --text: #f5f5f5; --muted: #a8a8a8; --line: #262626; --chip: #262626; --chip-hover: #363636; --card: #121212; }
     }
-    #igf-root .igf-wrap { max-width: 560px; margin: 0 auto; padding: 48px 16px 64px; }
-    #igf-root h1 { font-size: 26px; line-height: 1.2; margin: 0 0 4px; font-weight: 650; letter-spacing: -0.01em; }
-    #igf-root h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 28px 0 10px; font-weight: 600; }
+    #igf-root .igf-top { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top, 0px); }
+    #igf-root .igf-top-in { max-width: 600px; margin: 0 auto; height: 54px; padding: 0 8px 0 16px; display: flex; align-items: center; gap: 2px; }
+    #igf-root .igf-top h1 { flex: 1; font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+    #igf-root .igf-top h1 small { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 8px; letter-spacing: 0; }
+    #igf-root .igf-icon { background: none; color: var(--text); padding: 8px; border-radius: 8px; display: inline-grid; place-items: center; text-decoration: none; }
+    #igf-root .igf-icon:hover { background: var(--chip); }
+    #igf-root .igf-icon svg { width: 24px; height: 24px; display: block; }
+    #igf-root .igf-wrap { max-width: 600px; margin: 0 auto; padding: 14px 16px 48px; }
+    #igf-root h1 { font-size: 22px; line-height: 1.2; margin: 0 0 4px; font-weight: 700; }
+    #igf-root h2 { font-size: 16px; color: var(--text); margin: 26px 0 10px; font-weight: 600; }
+    #igf-root .igf-label { font-size: 14px; font-weight: 600; color: var(--muted); margin: 12px 0 8px; }
     #igf-root p { margin: 0; }
-    #igf-root .igf-muted { color: var(--muted); font-size: 14px; }
-    #igf-root form.igf-search { display: flex; gap: 8px; margin-top: 20px; }
+    #igf-root .igf-muted { color: var(--muted); font-size: 13px; }
+    #igf-root form.igf-search { position: relative; margin: 0; }
+    #igf-root form.igf-search svg { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
     #igf-root input, #igf-root textarea {
-      font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
-      border-radius: 12px; padding: 12px 14px; width: 100%; min-width: 0; outline: none;
+      font: inherit; font-size: 16px; color: var(--text); background: var(--chip); border: 0;
+      border-radius: 8px; padding: 10px 14px; width: 100%; min-width: 0; outline: none;
     }
-    #igf-root input:focus, #igf-root textarea:focus { border-color: var(--accent); }
+    #igf-root input.igf-q { padding-left: 40px; }
+    #igf-root input:focus, #igf-root textarea:focus { box-shadow: 0 0 0 1px var(--line) inset; }
     #igf-root button, #igf-root .igf-btn {
-      font: inherit; font-weight: 600; cursor: pointer; border: 0; border-radius: 12px; padding: 12px 16px;
+      font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; border: 0; border-radius: 8px; padding: 7px 16px;
       background: var(--accent); color: var(--accent-text); text-decoration: none; display: inline-block; white-space: nowrap;
     }
+    #igf-root button:hover, #igf-root .igf-btn:hover { background: var(--accent-hover); }
     #igf-root .igf-btn.igf-secondary, #igf-root button.igf-secondary { background: var(--chip); color: var(--text); }
-    #igf-root .igf-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    #igf-root .igf-btn.igf-secondary:hover, #igf-root button.igf-secondary:hover { background: var(--chip-hover); }
+    #igf-root button.igf-icon, #igf-root button.igf-icon:hover { background: none; color: var(--text); padding: 8px; }
+    #igf-root button.igf-icon:hover { background: var(--chip); }
+    /* Rows of search pills scroll sideways on the phone, like Instagram's own. */
+    #igf-root .igf-chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px 2px; }
+    #igf-root .igf-chips::-webkit-scrollbar { display: none; }
+    @media (min-width: 768px) { #igf-root .igf-chips { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; } }
     #igf-root .igf-chip {
-      background: var(--chip); color: var(--text); border-radius: 999px; padding: 8px 14px; font-size: 14px;
-      text-decoration: none; cursor: pointer; border: 0; font-weight: 500;
+      flex: none; background: var(--chip); color: var(--text); border-radius: 8px; padding: 7px 12px; font-size: 14px; font-weight: 600;
+      text-decoration: none; cursor: pointer; border: 0; white-space: nowrap;
     }
-    #igf-root .igf-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    #igf-root .igf-card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
-    #igf-root .igf-meter { height: 6px; border-radius: 999px; background: var(--chip); overflow: hidden; margin-top: 10px; }
+    #igf-root button.igf-chip { background: var(--chip); color: var(--text); padding: 7px 12px; }
+    #igf-root .igf-chip:hover, #igf-root button.igf-chip:hover { background: var(--chip-hover); }
+    #igf-root .igf-alt { font-size: 13px; margin-top: 8px; color: var(--muted); }
+    #igf-root .igf-alt a { color: var(--accent); text-decoration: none; font-weight: 600; }
+    /* Your creators as round rings, like the stories row. */
+    #igf-root .igf-stories { display: flex; gap: 14px; overflow-x: auto; scrollbar-width: none; margin: 16px -16px 0; padding: 2px 16px 6px; }
+    #igf-root .igf-stories::-webkit-scrollbar { display: none; }
+    #igf-root .igf-story { display: block; flex: none; width: 70px; text-align: center; text-decoration: none; color: var(--text); font-size: 12px; }
+    #igf-root .igf-ring { display: block; width: 66px; height: 66px; border-radius: 50%; padding: 2px; background: var(--line); margin: 0 auto 5px; }
+    #igf-root .igf-ring.igf-fav { background: linear-gradient(45deg, #feda75, #fa7e1e, #d62976, #962fbf, #4f5bd5); }
+    #igf-root .igf-ava { width: 100%; height: 100%; border-radius: 50%; border: 3px solid var(--bg); display: grid; place-items: center; font-weight: 700; font-size: 22px; color: #fff; text-transform: uppercase; }
+    #igf-root .igf-story .igf-u { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #igf-root .igf-rows { margin-top: 26px; border-top: 1px solid var(--line); }
+    #igf-root .igf-rowlink { display: flex; align-items: center; gap: 12px; padding: 12px 0; color: var(--text); text-decoration: none; border-bottom: 1px solid var(--line); }
+    #igf-root .igf-rowlink .igf-ico { width: 44px; height: 44px; border-radius: 50%; background: var(--chip); display: grid; place-items: center; flex: none; }
+    #igf-root .igf-rowlink .igf-ico svg { width: 22px; height: 22px; }
+    #igf-root .igf-rowlink strong { display: block; font-weight: 600; }
+    #igf-root .igf-rowlink .igf-muted { display: block; }
+    #igf-root .igf-rowlink > span:nth-child(2) { flex: 1; min-width: 0; }
+    #igf-root .igf-card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+    #igf-root .igf-meter { height: 4px; border-radius: 999px; background: var(--chip); overflow: hidden; margin-top: 10px; }
     #igf-root .igf-meter > span { display: block; height: 100%; background: var(--accent); }
-    #igf-root details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-top: 32px; }
-    #igf-root label { display: block; font-size: 14px; color: var(--muted); margin: 14px 0 6px; }
-    #igf-root .igf-alt { font-size: 14px; margin-top: 10px; }
-    #igf-root .igf-alt a { color: var(--accent); }
+    #igf-root details.igf-settings { margin-top: 26px; }
+    #igf-root details summary { cursor: pointer; color: var(--muted); font-size: 14px; font-weight: 600; }
+    #igf-root label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
+    #igf-root .igf-foot { margin-top: 28px; text-align: center; }
+    #igf-root .igf-foot a { color: inherit; }
 
     #igf-pill {
       position: fixed; right: 12px; bottom: 76px; z-index: 2147483645;
-      background: #2f6f5e; color: #fff; border: 0; border-radius: 999px; padding: 8px 12px;
+      background: #0095f6; color: #fff; border: 0; border-radius: 8px; padding: 8px 12px;
       font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       box-shadow: 0 2px 10px rgba(0,0,0,.25); cursor: pointer;
     }
@@ -285,26 +321,26 @@
 
     #igf-toast {
       position: fixed; left: 50%; bottom: 130px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
-      z-index: 2147483647; background: #1d1b19; color: #fff; border-radius: 999px; padding: 10px 16px; max-width: calc(100vw - 32px);
+      z-index: 2147483647; background: #262626; color: #fff; border-radius: 8px; padding: 12px 16px; max-width: calc(100vw - 32px);
       font: 600 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; transition: opacity .2s, transform .2s; text-align: center;
     }
     #igf-toast.igf-show { opacity: 1; transform: translate(-50%, 0); }
     #igf-save {
       position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 2147483645;
-      border: 0; border-radius: 999px; padding: 9px 14px; background: #c96442; color: #fff; white-space: nowrap;
+      border: 0; border-radius: 8px; padding: 9px 16px; background: #0095f6; color: #fff; white-space: nowrap; box-shadow: 0 2px 10px rgba(0,0,0,.2);
       font: 700 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; cursor: pointer;
     }
-    #igf-save.igf-done { background: #2f6f5e; }
+    #igf-save.igf-done { background: #262626; }
     @media (min-width: 768px) { #igf-save { bottom: 20px; left: auto; right: 20px; transform: none; } }
     .igf-tile { position: relative !important; isolation: isolate; } /* the ★ mark stays below Instagram's bottom bar */
     .igf-off { opacity: .14; filter: grayscale(1); transition: opacity .2s; }
     .igf-off:hover { opacity: .6; }
     #igf-filterbar {
       position: fixed; left: 50%; top: 8px; transform: translateX(-50%); z-index: 2147483645; display: flex; gap: 8px; align-items: center;
-      background: rgba(29,27,25,.9); color: #fff; border-radius: 999px; padding: 6px 6px 6px 12px; max-width: calc(100vw - 24px);
+      background: rgba(38,38,38,.94); color: #fff; border-radius: 8px; padding: 6px 6px 6px 12px; max-width: calc(100vw - 24px);
       font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
-    #igf-filterbar button { border: 0; border-radius: 999px; padding: 6px 10px; background: #fff; color: #1d1b19; font: inherit; cursor: pointer; }
+    #igf-filterbar button { border: 0; border-radius: 8px; padding: 6px 10px; background: #fff; color: #000; font: inherit; cursor: pointer; }
   `;
 
   function injectCSS() {
@@ -379,9 +415,40 @@
     }).catch(() => { tasteAt = Date.now(); }).finally(() => { tasteLoading = false; });
   }
 
+  // Small line icons, drawn like Instagram's own (built with DOM calls: Instagram doesn't allow innerHTML here).
+  const ICONS = {
+    search: ['M10.5 3a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15z', 'M16 16l5 5'],
+    gear: ['M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.5 7.5 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 1.7-1l2.4 1 2-3.4z'],
+    bookmark: ['M6 3h12v18l-6-5-6 5z'],
+    library: ['M4 4h5v16H4z', 'M10 4h5v16h-5z', 'M16 5l4 1-3 15-4-1z'],
+    chevron: ['M9 5l7 7-7 7'],
+  };
+  function svgIcon(name) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true');
+    ICONS[name].forEach((d) => { const path = document.createElementNS(NS, 'path'); path.setAttribute('d', d); svg.appendChild(path); });
+    return svg;
+  }
+  function avatarColor(u) { let h = 0; for (const ch of u) h = (h * 31 + ch.charCodeAt(0)) % 360; return 'hsl(' + h + ',42%,52%)'; }
+  function storyRing(c) {
+    return el('a', { class: 'igf-story', href: '/' + c.u + '/', title: '@' + c.u }, [
+      el('span', { class: 'igf-ring' + (c.pinned ? ' igf-fav' : '') }, [el('span', { class: 'igf-ava', style: 'background:' + avatarColor(c.u), text: c.u.replace(/[^a-z0-9]/gi, '').slice(0, 1) || '@' })]),
+      el('span', { class: 'igf-u', text: c.u }),
+    ]);
+  }
+  function rowLink(href, iconName, title, sub) {
+    return el('a', { class: 'igf-rowlink', href }, [
+      el('span', { class: 'igf-ico' }, [svgIcon(iconName)]),
+      el('span', null, [el('strong', { text: title }), sub ? el('span', { class: 'igf-muted', text: sub }) : null]),
+      svgIcon('chevron'),
+    ]);
+  }
+
   function renderHome() {
     loadTaste();
-    const favs = ((tasteCache && tasteCache.creators) || []).filter((c) => !c.hidden).slice(0, 16);
+    const favs = ((tasteCache && tasteCache.creators) || []).filter((c) => !c.hidden).slice(0, 20);
     const interests = ((tasteCache && tasteCache.interests) || []).filter((i) => i.status !== 'paused').slice(0, 5);
     const oldSearches = ((tasteCache && tasteCache.searches) || []).filter((q) => !load().recent.includes(q)).slice(0, 8);
     // Events: the sources and hashtags you keep in the Library (Events → Our event taste & sources).
@@ -391,94 +458,138 @@
     const r = root();
     r.dataset.screen = 'home';
     r.textContent = '';
+    fitAroundInstagramNav();
 
-    const input = el('input', { type: 'search', placeholder: 'What are you looking for?', 'aria-label': 'Search Instagram', enterkeyhint: 'search', autocomplete: 'off' });
-    const altLink = el('a', { href: '#', text: 'Search Instagram posts via Google instead' });
+    const input = el('input', { class: 'igf-q', type: 'search', placeholder: 'Search', 'aria-label': 'Search Instagram', enterkeyhint: 'search', autocomplete: 'off' });
+    const altLink = el('a', { href: '#', text: 'via Google' });
     altLink.addEventListener('click', (e) => { e.preventDefault(); if (input.value.trim()) location.assign(googleUrl(input.value)); else input.focus(); });
 
     const used = Math.min(s.usedSeconds, limitSeconds(s));
     const pct = hasLimit(s) ? Math.round((used / limitSeconds(s)) * 100) : 0;
-
     const savedHref = s.username ? '/' + s.username + '/saved/' : null;
 
     const chip = (q) => el('button', { class: 'igf-chip', type: 'button', text: q, on: { click: () => doSearch(q) } });
+    const tagChip = (t) => el('a', { class: 'igf-chip', href: '/explore/tags/' + encodeURIComponent(t) + '/', text: '#' + t });
+    const userChip = (u, pinned) => el('a', { class: 'igf-chip' + (pinned ? ' igf-pinned' : ''), href: '/' + u + '/', text: '@' + u });
+    const section = (title, kids) => [el('h2', { text: title }), ...kids];
+    const settings = settingsPanel(s);
+
+    const top = el('div', { class: 'igf-top' }, [el('div', { class: 'igf-top-in' }, [
+      el('h1', null, ['Focus', hasLimit(s) ? el('small', { text: fmtMin(secondsLeft(s)) + ' left' }) : null]),
+      el('a', { class: 'igf-icon', href: LIB_APP, title: 'Our Library', 'aria-label': 'Our Library' }, [svgIcon('library')]),
+      savedHref ? el('a', { class: 'igf-icon', href: savedHref, title: 'Saved', 'aria-label': 'Saved collections' }, [svgIcon('bookmark')]) : null,
+      el('button', { class: 'igf-icon', type: 'button', title: 'Settings', 'aria-label': 'Settings', on: { click: () => { settings.open = true; settings.scrollIntoView({ behavior: 'smooth', block: 'start' }); } } }, [svgIcon('gear')]),
+    ])]);
 
     const wrap = el('div', { class: 'igf-wrap' }, [
-      el('h1', { text: 'What are you here for?' }),
-      el('p', { class: 'igf-muted', text: (hasLimit(s) ? fmtMin(secondsLeft(s)) + ' left today' : 'No time limit') + ' · no feed, no Reels tab, no Explore' }),
-      el('form', { class: 'igf-search', on: { submit: (e) => { e.preventDefault(); doSearch(input.value); } } }, [
-        input,
-        el('button', { type: 'submit', text: 'Search' }),
-      ]),
-      el('p', { class: 'igf-alt' }, [altLink]),
-      el('p', { class: 'igf-muted igf-alt', text: 'Tip: start with # for a hashtag (#asado) or @ for an account (@bonappetitmag).' }),
+      el('form', { class: 'igf-search', on: { submit: (e) => { e.preventDefault(); doSearch(input.value); } } }, [svgIcon('search'), input]),
+      el('p', { class: 'igf-alt' }, ['Words, #hashtag or @account · ', altLink]),
 
-      s.recent.length ? el('h2', { text: 'Recent' }) : null,
-      s.recent.length ? el('div', { class: 'igf-chips' }, s.recent.map(chip)) : null,
+      favs.length ? el('div', { class: 'igf-stories', 'aria-label': 'Your creators' }, favs.map(storyRing)) : null,
 
-      el('h2', { text: 'Quick searches' }),
-      el('div', { class: 'igf-chips' }, s.quick.map(chip)),
+      ...(s.recent.length ? section('Recent', [el('div', { class: 'igf-chips' }, s.recent.map(chip))]) : []),
 
-      el('h2', { text: 'Events' }),
-      el('div', { class: 'igf-chips' }, [
-        ...['food pop up ' + city, city + ' events', 'konzert ' + city, 'club ' + city].map(chip),
-        ...(ev.hashtags || []).slice(0, 8).map((t) => el('a', { class: 'igf-chip', href: '/explore/tags/' + encodeURIComponent(t) + '/', text: '#' + t })),
-        ...(ev.sources || []).slice(0, 20).map((u) => el('a', { class: 'igf-chip igf-pinned', href: '/' + u + '/', text: '@' + u })),
-      ]),
-      (ev.sources || []).length ? null : el('p', { class: 'igf-muted', text: 'Add your favourite clubs, venues and food pop-ups as event sources in the Library (Events tab) – they show up here.' }),
-
-      interests.length ? el('h2', { text: 'Our interests' }) : null,
-      ...interests.map((it) => {
+      ...(interests.length ? section('Our interests', interests.map((it) => {
         const p = it.plan || {};
         return el('div', { class: 'igf-interest' }, [
-          el('p', { class: 'igf-interest-name', text: it.name }),
+          el('p', { class: 'igf-label igf-interest-name', text: it.name }),
           el('div', { class: 'igf-chips' }, [
             ...(p.searches || []).slice(0, 5).map((x) => chip(x.q)),
-            ...(p.hashtags || []).slice(0, 3).map((t) => el('a', { class: 'igf-chip', href: '/explore/tags/' + encodeURIComponent(t) + '/', text: '#' + t })),
-            ...(p.creators || []).slice(0, 2).map((c) => el('a', { class: 'igf-chip', href: '/' + c.u + '/', text: '@' + c.u })),
+            ...(p.hashtags || []).slice(0, 3).map(tagChip),
+            ...(p.creators || []).slice(0, 2).map((c) => userChip(c.u)),
           ]),
         ]);
-      }),
+      })) : []),
 
-      favs.length ? el('h2', { text: 'Your creators' }) : null,
-      favs.length ? el('div', { class: 'igf-chips' }, favs.map((c) => el('a', { class: 'igf-chip' + (c.pinned ? ' igf-pinned' : ''), href: '/' + c.u + '/', text: (c.pinned ? '★ ' : '') + '@' + c.u }))) : null,
-
-      oldSearches.length ? el('h2', { text: 'You used to search for' }) : null,
-      oldSearches.length ? el('div', { class: 'igf-chips' }, oldSearches.map(chip)) : null,
-
-      el('h2', { text: 'Our Library' }),
-      el('div', { class: 'igf-card' }, [
-        el('p', { class: 'igf-muted', style: 'margin-bottom:12px', text: conn
-          ? 'Connected. Tap + on any result, or “Save to library” on a post – the AI sorts it and writes up recipes.'
-          : 'Not connected yet. In the Library app: Settings → “Connect Instagram Focus”, or paste the setup code under Settings below.' }),
-        el('div', { class: 'igf-row' }, [el('a', { class: 'igf-btn', href: LIB_APP, text: 'Open our library' })]),
+      ...section('Events', [
+        el('div', { class: 'igf-chips igf-events' }, [
+          ...['food pop up ' + city, city + ' events', 'konzert ' + city, 'club ' + city].map(chip),
+          ...(ev.hashtags || []).slice(0, 8).map(tagChip),
+          ...(ev.sources || []).slice(0, 20).map((u) => userChip(u, true)),
+        ]),
       ]),
 
-      el('h2', { text: 'Your saved posts' }),
-      el('div', { class: 'igf-card' }, [
-        savedHref
-          ? el('div', { class: 'igf-row' }, [
-              el('a', { class: 'igf-btn', href: savedHref, text: 'Open saved collections' }),
-              el('a', { class: 'igf-btn igf-secondary', href: '/' + s.username + '/', text: 'Profile' }),
-            ])
-          : el('p', { class: 'igf-muted', text: 'Add your Instagram username in Settings below to get a one-tap link to your saved collections (Recipes, Travel, Design…).' }),
+      ...section('Quick searches', [el('div', { class: 'igf-chips' }, s.quick.map(chip))]),
+      ...(oldSearches.length ? section('You used to search for', [el('div', { class: 'igf-chips' }, oldSearches.map(chip))]) : []),
+
+      el('div', { class: 'igf-rows' }, [
+        rowLink(LIB_APP, 'library', 'Our Library', conn ? 'Recipes, places and tips you saved' : 'Not connected yet – Settings below'),
+        savedHref ? rowLink(savedHref, 'bookmark', 'Saved on Instagram', 'Your collections') : null,
       ]),
 
-      hasLimit(s) ? el('h2', { text: 'Today' }) : null,
-      hasLimit(s) ? el('div', { class: 'igf-card' }, [
-        el('p', { text: Math.floor(used / 60) + ' of ' + Math.round(limitSeconds(s) / 60) + ' minutes used' }),
+      hasLimit(s) ? el('div', { class: 'igf-card', style: 'margin-top:20px' }, [
+        el('p', { text: Math.floor(used / 60) + ' of ' + Math.round(limitSeconds(s) / 60) + ' minutes used today' }),
         el('div', { class: 'igf-meter' }, [el('span', { style: 'width:' + pct + '%' })]),
       ]) : null,
 
-      settingsPanel(s),
+      settings,
 
-      el('p', { class: 'igf-muted', style: 'margin-top:24px' }, [
-        'Instagram Focus ' + VERSION + ' · Not logged in? ',
-        el('a', { href: '/accounts/login/', style: 'color:inherit', text: 'Log in' }),
+      el('p', { class: 'igf-muted igf-foot' }, [
+        'Instagram Focus ' + VERSION + ' · no feed, no Reels, no Explore · ',
+        el('a', { href: '/accounts/login/', text: 'Log in' }),
       ]),
     ]);
-    r.appendChild(wrap);
+    r.append(top, wrap);
     setTimeout(() => { if (window.matchMedia('(min-width: 768px)').matches) input.focus(); }, 50);
+  }
+
+  // Leave Instagram's own menu (bottom bar on the phone, sidebar on the computer) visible next to
+  // the Focus screen, so switching between the two feels like one app. Found by its Home link.
+  function instagramNavBox() {
+    const W = innerWidth, H = innerHeight;
+    let box = null;
+    document.querySelectorAll('a[href="/"]').forEach((a) => {
+      if (a.closest('#igf-root')) return;
+      for (let n = a, i = 0; n && n !== document.body && i < 14; n = n.parentElement, i++) {
+        const r = n.getBoundingClientRect();
+        if (!r.width || !r.height) break;
+        if (r.height > 30 && r.height < 140 && r.bottom >= H - 4 && r.top > H / 2 && r.width > W * 0.6) box = { bottom: Math.round(H - r.top) };
+        else if (W >= 700 && r.left <= 2 && r.width > 40 && r.width < Math.min(420, W * 0.4) && r.height > H * 0.6) box = { left: Math.round(r.right) };
+      }
+    });
+    return box;
+  }
+  function fitAroundInstagramNav() {
+    const r = document.getElementById('igf-root');
+    if (!r) return;
+    const box = instagramNavBox();
+    const bottom = box && box.bottom ? box.bottom + 'px' : '0px', left = box && box.left ? box.left + 'px' : '0px';
+    if (r.style.bottom !== bottom) r.style.bottom = bottom;
+    if (r.style.left !== left) r.style.left = left;
+  }
+
+  // Back buttons: Instagram's own arrow sometimes jumps to the home feed (when it doesn't know where you
+  // came from). We keep a trail of the pages you opened in this tab and go back along it instead.
+  const TRAIL_KEY = 'igf.trail';
+  function readTrail() { try { return JSON.parse(sessionStorage.getItem(TRAIL_KEY)) || []; } catch (e) { return []; } }
+  function noteTrail() {
+    const here = location.pathname + location.search;
+    const t = readTrail();
+    if (t[t.length - 1] === here) return;
+    if (t.length >= 2 && t[t.length - 2] === here) t.pop(); // went back
+    else if (t.length && classify(t[t.length - 1].split('?')[0]).type === 'redirect') t[t.length - 1] = here; // a reels link we turned into a single reel
+    else t.push(here);
+    try { sessionStorage.setItem(TRAIL_KEY, JSON.stringify(t.slice(-40))); } catch (e) { /* ignore */ }
+  }
+  const BACK_SVG = ['Back', 'Zurück', 'Atrás', 'Volver', 'Retour', 'Indietro'].map((l) => 'svg[aria-label="' + l + '"]').join(',');
+  const SEARCH_SVG = ['Search', 'Suche', 'Suchen', 'Buscar', 'Búsqueda'].map((l) => 'svg[aria-label="' + l + '"]').join(',');
+  function controlWith(target, svgSel) {
+    if (!target || !target.closest) return null;
+    const c = target.closest('a, button, [role="button"], [role="link"]');
+    if (c && !c.closest('#igf-root') && c.querySelector(svgSel)) return c;
+    const svg = target.closest(svgSel);
+    return svg && !svg.closest('#igf-root') ? svg : null;
+  }
+  function onNavTap(e) {
+    // On the Focus screen, Instagram's Search in the sidebar would open behind it: use our search field instead.
+    if (document.getElementById('igf-root') && controlWith(e.target, SEARCH_SVG)) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const q = document.querySelector('#igf-root input.igf-q'); if (q) q.focus();
+      return;
+    }
+    if (!controlWith(e.target, BACK_SVG)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (readTrail().length >= 2) history.back(); else location.assign('/');
   }
 
   function settingsPanel(s) {
@@ -513,12 +624,12 @@
       renderHome();
       const newMsg = document.querySelector('#igf-root .igf-settings-msg');
       if (newMsg) newMsg.textContent = note;
-      const d = document.querySelector('#igf-root details');
+      const d = document.querySelector('#igf-root details.igf-settings');
       if (d) d.open = true;
     }
 
     msg.className = 'igf-muted igf-settings-msg';
-    return el('details', null, [
+    return el('details', { class: 'igf-settings' }, [
       el('summary', { text: 'Settings' }),
       el('form', { on: { submit: onSave } }, [
         el('label', { text: 'Your Instagram username (for the Saved link)' }), user,
@@ -584,6 +695,7 @@
     const route = classify(location.pathname);
 
     if (route.type === 'redirect') { location.replace(route.to + location.search); return; }
+    noteTrail();
 
     const s = load();
     const over = secondsLeft(s) <= 0;
@@ -596,6 +708,7 @@
     if (route.type === 'home') {
       const r = document.getElementById('igf-root');
       if (force || href !== lastHref || !r || r.dataset.screen !== 'home') renderHome();
+      else fitAroundInstagramNav();
       removePill();
       pauseMedia();
     } else {
@@ -773,6 +886,7 @@
     update(true);
     setInterval(() => { if (classify(location.pathname).type === 'allow') { scanTiles(); renderSaveButton(); } }, 800);
     document.addEventListener('click', onVideoTap, true);
+    window.addEventListener('click', onNavTap, true);
     setInterval(tick, 1000);
     setInterval(checkOldCopy, 1000);
     // Instagram is a single-page app: catch in-app navigation quickly.
