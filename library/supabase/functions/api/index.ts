@@ -17,7 +17,7 @@
 //   PATCH  /items/:id               { folder_id?, title?, note?, caption?, recipe?, places?, tips?, chef? }
 //   POST   /items/:id/reprocess     { caption? }  -> read the post again (optionally with pasted caption)
 //   DELETE /items/:id
-//   POST   /import                  { entries: [{ url, collection }] }  (Instagram data export)
+//   POST   /import                  { entries: [{ url, collection, caption?, author? }] }  (Instagram data export)
 //   POST   /queue/scrape            -> fetch captions + covers for up to 5 imported posts (free)
 //   POST   /folders                 { name, parent_id?, icon?, position? }
 //   PATCH  /folders/:id             { name?, parent_id?, icon?, position? }   (icon: emoji on the topic tab; position: tab order)
@@ -340,7 +340,20 @@ function runInBackground(p: Promise<unknown>) {
 // ---------------------------------------------------------------------------
 // Instagram data export import
 // ---------------------------------------------------------------------------
-async function importEntries(b: { entries?: { url?: string; collection?: string | null }[] }) {
+// Collection names from the old account that don't match a folder by name: try the topic
+// with the same first word ("Sport & Training" → Sport & Outdoors) or a known synonym.
+const TOPIC_SYNONYMS: Record<string, string> = { kochen: "cooking", rezepte: "cooking", recipes: "cooking", recipe: "cooking", food: "cooking", reisen: "travel", wohnen: "home", interior: "home", ki: "ai", tech: "ai", musik: "culture", kultur: "culture", arbeit: "work", business: "work" };
+function folderForCollection(folders: Folder[], col: string): Folder | null {
+  const found = findFolder(folders, col);
+  if (found) return found;
+  const word = (s: string) => alnum(s.split(/[\s,&/›>—–-]+/).filter(Boolean)[0] ?? "");
+  const w = word(col);
+  const target = TOPIC_SYNONYMS[w] ?? w;
+  if (!target) return null;
+  return folders.find((f) => !f.parent_id && word(f.name) === target) ?? null;
+}
+
+async function importEntries(b: { entries?: { url?: string; collection?: string | null; caption?: string | null; author?: string | null }[] }) {
   const entries = (b.entries ?? []).slice(0, 500);
   const folders = await allFolders();
   const { data: existing } = await db.from("items").select("ig_code,url");
@@ -358,10 +371,13 @@ async function importEntries(b: { entries?: { url?: string; collection?: string 
     let folderId: string | null = null;
     const col = (e.collection ?? "").trim();
     if (col) {
-      if (!folderFor.has(col)) folderFor.set(col, (await ensureFolderPath(folders, col))?.id ?? null);
+      if (!folderFor.has(col)) folderFor.set(col, (folderForCollection(folders, col) ?? await ensureFolderPath(folders, col))?.id ?? null);
       folderId = folderFor.get(col) ?? null;
     }
-    rows.push({ url, source: ig ? "instagram" : "web", ig_code: ig?.code ?? null, folder_id: folderId, auto_filed: !folderId, status: "pending" });
+    // Newer exports carry the caption and the owner, so the analysis works even if Instagram won't show the post.
+    const caption = typeof e.caption === "string" && e.caption.trim() ? e.caption.trim().slice(0, 20000) : null;
+    const author = typeof e.author === "string" && /^[\w.]{1,30}$/.test(e.author.trim()) ? e.author.trim() : null;
+    rows.push({ url, source: ig ? "instagram" : "web", ig_code: ig?.code ?? null, folder_id: folderId, auto_filed: !folderId, status: "pending", caption, author });
   }
   for (let i = 0; i < rows.length; i += 100) {
     const { error } = await db.from("items").insert(rows.slice(i, i + 100));
@@ -838,6 +854,9 @@ const num = (v: unknown, max = 100000) => (typeof v === "number" && isFinite(v) 
 
 // Points per signal. Saving and commenting say more than a quick like.
 const WEIGHTS = { saved: 4, library: 4, commented: 3, searched: 2, liked: 1.5, following: 1 };
+// Likes come by the thousand and mostly from scrolling, so each further like counts less:
+// 1 like ≈ 1.5, 10 ≈ 10, 1000 ≈ 30 – a handful of saved posts still beats a meme page you liked all day.
+const likeScore = (n: number) => (n > 0 ? WEIGHTS.liked * 2 * Math.log2(1 + n) : 0);
 
 async function tasteRow(): Promise<TasteRow> {
   const { data } = await db.from("taste").select("*").eq("id", "main").maybeSingle();
@@ -889,7 +908,7 @@ async function getTaste() {
   const now = Date.now() / 1000;
   const creators = [...all.values()].map((c) => {
     const raw = WEIGHTS.saved * c.saved + WEIGHTS.library * c.library + WEIGHTS.commented * c.commented +
-      WEIGHTS.searched * c.searched + WEIGHTS.liked * c.liked + WEIGHTS.following * c.following;
+      WEIGHTS.searched * c.searched + likeScore(c.liked) + WEIGHTS.following * c.following;
     // Recent interest counts more: halves every two years, never below 40 %.
     const years = c.last ? Math.max(0, (now - c.last) / (365 * 86400)) : 0;
     const score = Math.round(raw * Math.max(0.4, Math.pow(0.5, years / 2)) * 10) / 10;

@@ -1330,6 +1330,57 @@
     try { return decodeURIComponent(escape(s)); } catch (e) { return s; }
   }
 
+  // Newer downloads come as HTML pages only. We read them with a few patterns (no DOM, the likes page
+  // can be 60 MB) and turn them into the same shape as the JSON files, plus the saved posts with their captions.
+  const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  function exportTime(s) {
+    const m = String(s || '').match(/([A-Za-z]{3})\w*\.? (\d{1,2}), (\d{4}),? (\d{1,2}):(\d{2}) ?(am|pm)?/i);
+    if (!m || !(m[1].toLowerCase() in MONTHS)) return 0;
+    let hr = +m[4] % 12; if (/pm/i.test(m[6] || '')) hr += 12; else if (!m[6]) hr = +m[4];
+    return Math.round(Date.UTC(+m[3], MONTHS[m[1].toLowerCase()], +m[2], hr, +m[5]) / 1000);
+  }
+  const unhtml = (s) => String(s || '').replace(/&(#x?[0-9a-f]+|amp|lt|gt|quot|apos|nbsp);/gi, (all, e) => {
+    const n = e.toLowerCase();
+    if (n[0] === '#') return String.fromCodePoint(n[1] === 'x' ? parseInt(n.slice(2), 16) : parseInt(n.slice(1), 10));
+    return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }[n];
+  }).trim();
+  const SKIP_COLLECTION = /\b(humou?r|memes?|funny|lustig)\b/i;
+  function htmlExport(name, text) {
+    const n = name.toLowerCase();
+    const row = (label) => '_a6_q">' + label + '</td><td class="_2piu _a6_r">([^<]*)</td>';
+    if (/saved_|liked_posts/.test(n)) {
+      // One post: its link, a caption, the owner's username, then the time. Collections start with a Name/Type header.
+      const re = new RegExp(row('Name') + '</tr><tr><td class="_a6_q">Type<|_a6_q">URL<div><a[^>]*href="([^"]+)"|' + row('Caption') + '|' + row('Username') + '|<div class="_3-94 _a6-o">([^<]+)</div>', 'g');
+      const posts = []; let collection = null, cur = null, m;
+      while ((m = re.exec(text))) {
+        if (m[1] != null) { collection = unhtml(m[1]); cur = null; posts.push({ header: collection }); }
+        else if (m[2] != null) { cur = { url: unhtml(m[2]), collection, caption: null, author: null, ts: 0 }; posts.push(cur); }
+        else if (cur && m[3] != null && cur.caption == null) cur.caption = unhtml(m[3]);
+        else if (cur && m[4] != null && cur.author == null) cur.author = unhtml(m[4]).toLowerCase();
+        else if (cur && m[5] != null && !cur.ts) cur.ts = exportTime(m[5]);
+      }
+      const data = posts.map((p) => p.header != null ? { string_map_data: { Name: { value: p.header } } }
+        : { string_map_data: { Name: { href: p.url, value: p.author || '' }, Username: { value: p.author || '' }, Time: { timestamp: p.ts } } });
+      const entries = /saved_/.test(n) ? posts.filter((p) => p.header == null && /instagram\.com/i.test(p.url))
+        .map((p) => ({ url: p.url, collection: /saved_posts/.test(n) ? null : p.collection, caption: p.caption, author: p.author })) : null;
+      return { name, data, entries };
+    }
+    if (/following|profile_searches/.test(n)) {
+      // A list of accounts: the username as heading, maybe a link, then the date.
+      const re = /<h2 class="[^"]*">([^<]+)<\/h2><div class="_a6-p"><div><div>(?:<a[^>]*>[^<]*<\/a>)?<\/div><div>([^<]+)<\/div>/g;
+      const data = []; let m;
+      while ((m = re.exec(text))) data.push({ title: unhtml(m[1]), string_list_data: [{ timestamp: exportTime(m[2]) }] });
+      return { name, data };
+    }
+    if (/searches/.test(n)) {
+      const re = /_a6_q">Search(?: query)?(?:<div><div>([^<]*)<\/div><\/div><\/td>|<\/td><td[^>]*>([^<]*)<\/td>)[\s\S]*?_a6_r">([^<]*)<\/td>/g;
+      const data = []; let m;
+      while ((m = re.exec(text))) data.push({ string_map_data: { Search: { value: unhtml(m[1] != null ? m[1] : m[2]) }, Time: { timestamp: exportTime(m[3]) } } });
+      return { name, data };
+    }
+    return null;
+  }
+
   /* ================================================================ *
    * Taste: the creators and topics you like
    * ================================================================ */
@@ -1533,7 +1584,7 @@
     }
     return out;
   }
-  const USEFUL = /(saved_collections|saved_posts|liked_posts|likes|liked|comments|following|searches|your_topics|recommended_topics)[^/]*\.json$/i;
+  const USEFUL = /(saved_collections|saved_posts|liked_posts|likes|liked|comments|following|searches|your_topics|recommended_topics)[^/]*\.(json|html)$/i;
   const SKIP = /(^|\/)(messages|inbox|media|followers_\d|pending|recently_unfollowed|blocked|restricted|removed_suggestions)/i;
   async function readExportFiles(fileList) {
     const out = [];
@@ -1543,7 +1594,10 @@
         parts.forEach((x) => out.push(x));
       } else out.push({ name: f.name, text: await f.text() });
     }
-    return out.map((x) => { try { return { name: x.name, data: JSON.parse(x.text) }; } catch (e) { return null; } }).filter(Boolean);
+    return out.map((x) => {
+      if (/\.html?$/i.test(x.name)) return htmlExport(x.name, x.text);
+      try { return { name: x.name, data: JSON.parse(x.text) }; } catch (e) { return null; }
+    }).filter(Boolean);
   }
 
   // Every Instagram download names its parts a little differently, so we look at the file
@@ -1554,7 +1608,7 @@
     const n = name.toLowerCase();
     if (/saved_(collections|posts)/.test(n)) return 'saved';
     if (/your_topics|recommended_topics/.test(n)) return 'topics';
-    if (/word_or_phrase|keyword|tag_searches|hashtag_searches/.test(n)) return 'keywords';
+    if (/word_or_phrase|keyword|tag_searches|hashtag_searches|recent_searches/.test(n)) return 'keywords';
     if (/account_searches|profile_searches|user_searches/.test(n)) return 'searched';
     if (/following/.test(n) && !/hashtag/.test(n)) return 'following';
     if (/comment/.test(n) && !/liked_comments/.test(n)) return 'commented';
@@ -1626,6 +1680,7 @@
           const nameEntry = sm.Name || sm.name || sm.Collection || sm.Sammlung;
           const hasPost = JSON.stringify(rec).match(/instagram\.com\\?\/(?:[\w.]+\\?\/)?(p|reel|reels|tv)\\?\//i);
           if (!hasPost) { const t = nameEntry && nameEntry.value || rec.title; if (t) collection = fixMojibake(String(t)); continue; }
+          if (collection && SKIP_COLLECTION.test(collection)) continue;
           const u = (nameEntry && userOf(nameEntry.value)) || info.user;
           bump(u, 'saved', info.ts, collection); counts.saved++;
           continue;
@@ -1640,7 +1695,7 @@
 
   function importPanel(open) {
     const status = h('p', { class: 'hint', style: 'margin:10px 0 0' });
-    const file = h('input', { type: 'file', accept: '.zip,.json,application/zip,application/json', multiple: true, class: 'input' });
+    const file = h('input', { type: 'file', accept: '.zip,.json,.html,application/zip,application/json,text/html', multiple: true, class: 'input' });
     const alsoSaved = h('input', { type: 'checkbox', checked: '' });
     const run = async () => {
       if (!file.files.length) return toast('Choose the file first');
@@ -1649,7 +1704,7 @@
         status.textContent = 'Reading the download…';
         files = await readExportFiles(file.files);
       } catch (e) { status.textContent = ''; return toast('Couldn’t read that file: ' + e.message); }
-      if (!files.length) { status.textContent = ''; return toast('No Instagram JSON found. Choose “JSON” when you request the download.'); }
+      if (!files.length) { status.textContent = ''; return toast('No Instagram data found in that file. Pick the .zip from “Export your information”.'); }
       try {
         const t = buildTaste(files);
         const c = t.counts;
@@ -1658,8 +1713,10 @@
           await api('POST', '/taste/import', { creators: t.creators, topics: t.topics, searches: t.searches });
         }
         let entries = [];
-        if (alsoSaved.checked) files.filter((f) => /saved_(collections|posts)/i.test(f.name)).forEach((f) => { entries = entries.concat(parseInstagramExport(f.data, f.name)); });
-        // When both files are there, keep the version with collections.
+        // Collections first, so a post in both files keeps its collection. Funny stuff stays out.
+        if (alsoSaved.checked) files.filter((f) => /saved_(collections|posts)/i.test(f.name)).sort((a, b) => /collections/i.test(b.name) - /collections/i.test(a.name))
+          .forEach((f) => { entries = entries.concat(f.entries || parseInstagramExport(f.data, f.name)); });
+        entries = entries.filter((e) => !(e.collection && SKIP_COLLECTION.test(e.collection)));
         const seen = new Set(); entries = entries.filter((e) => { const k = e.url.replace(/[?#].*$/, ''); if (seen.has(k)) return false; seen.add(k); return true; });
         const n = (k, one, many) => k ? k + ' ' + (k === 1 ? one : many) : null;
         const learned = n(t.creators.length, 'creator', 'creators') + ' (' + [n(c.saved, 'saved post', 'saved posts'), n(c.liked, 'like', 'likes'), n(c.commented, 'comment', 'comments'), c.following && c.following + ' followed', n(c.searched, 'profile search', 'profile searches')].filter(Boolean).join(', ') + ')' + (t.topics.length ? ', ' + n(t.topics.length, 'topic', 'topics') : '') + (t.searches.length ? ', ' + n(t.searches.length, 'search', 'searches') : '');
@@ -1686,7 +1743,7 @@
     };
     const body = [
       h('p', { class: 'hint' }, 'On your old account: Instagram → Settings → Accounts Center → Your information and permissions → Export your information → Create export → Export to device. Under “Customise information” pick ',
-        h('b', { text: 'Saved, Likes, Comments, Followers and following, Recent searches' }), ' and, if offered, ', h('b', { text: 'Your topics' }), '. Format ', h('b', { text: 'JSON' }), ', date range ', h('b', { text: 'All time' }), '. Instagram emails you when it’s ready (minutes to a day). Then choose the downloaded ', h('b', { text: '.zip' }), ' here – no need to unpack it.'),
+        h('b', { text: 'Saved, Likes, Comments, Followers and following, Recent searches' }), ' and, if offered, ', h('b', { text: 'Your topics' }), '. Format ', h('b', { text: 'JSON' }), ' or HTML, date range ', h('b', { text: 'All time' }), '. Instagram emails you when it’s ready (minutes to a day). Then choose the downloaded ', h('b', { text: '.zip' }), ' here – no need to unpack it.'),
       file,
       h('label', { class: 'check' }, alsoSaved, ' Also add my saved posts to the library'),
       h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn', text: 'Import', onclick: run })), status];
