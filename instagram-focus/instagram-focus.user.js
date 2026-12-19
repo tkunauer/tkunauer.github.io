@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.13.0
+// @version      2.13.1
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.13.0'; // keep in sync with @version above
+  const VERSION = '2.13.1'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -85,6 +85,9 @@
   let conn = null; // { api, code }
   const gm = typeof GM !== 'undefined' ? GM : null;
 
+  async function loadTasteCache() {
+    try { if (gm && gm.getValue) tasteCache = JSON.parse((await gm.getValue('igf.taste', '')) || 'null'); } catch (e) { /* ignore */ }
+  }
   async function loadConn() {
     try { if (gm && gm.getValue) conn = JSON.parse((await gm.getValue('igf.library', '')) || 'null'); } catch (e) { conn = null; }
     if (!conn) { try { conn = JSON.parse(localStorage.getItem('igFocus.library') || 'null'); } catch (e) { conn = null; } }
@@ -231,6 +234,9 @@
     ${labelSelectors} { display: none !important; }
 
     html.igf-covered, html.igf-covered body { overflow: hidden !important; }
+    /* While a home page loads, cover Instagram's splash and feed until the Focus screen is drawn. */
+    html.igf-boot::after { content: ""; position: fixed; inset: 0; z-index: 2147483645; background: #ffffff; }
+    @media (prefers-color-scheme: dark) { html.igf-boot::after { background: #000000; } }
 
     #igf-root, #igf-root * { box-sizing: border-box; }
     /* Looks and feels like Instagram itself: white (or black), grey fields, blue buttons, round creator rings. */
@@ -299,6 +305,7 @@
     #igf-root .igf-rowlink { display: flex; align-items: center; gap: 12px; padding: 12px 0; color: var(--text); text-decoration: none; border-bottom: 1px solid var(--line); }
     #igf-root .igf-rowlink .igf-ico { width: 44px; height: 44px; border-radius: 50%; background: var(--chip); display: grid; place-items: center; flex: none; }
     #igf-root .igf-rowlink .igf-ico svg { width: 22px; height: 22px; }
+    #igf-root .igf-rowlink > svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
     #igf-root .igf-rowlink strong { display: block; font-weight: 600; }
     #igf-root .igf-rowlink .igf-muted { display: block; }
     #igf-root .igf-rowlink > span:nth-child(2) { flex: 1; min-width: 0; }
@@ -410,6 +417,7 @@
     tasteLoading = true;
     libRequest('GET', '/taste').then((t) => {
       tasteCache = t; tasteAt = Date.now();
+      if (gm && gm.setValue) Promise.resolve(gm.setValue('igf.taste', JSON.stringify(t))).catch(() => {}); // shown straight away next time
       const r = document.getElementById('igf-root');
       if (r && r.dataset.screen === 'home' && !r.contains(document.activeElement)) renderHome();
     }).catch(() => { tasteAt = Date.now(); }).finally(() => { tasteLoading = false; });
@@ -589,7 +597,10 @@
     }
     if (!controlWith(e.target, BACK_SVG)) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    if (readTrail().length >= 2) history.back(); else location.assign('/');
+    const t = readTrail(), prev = t.length >= 2 ? t[t.length - 2] : '/';
+    // Back to the Focus home: switch right here instead of loading Instagram's home page again.
+    if (classify(prev.split('?')[0]).type === 'home') { history.pushState(null, '', '/'); update(true); }
+    else history.back();
   }
 
   function settingsPanel(s) {
@@ -695,6 +706,7 @@
     const route = classify(location.pathname);
 
     if (route.type === 'redirect') { location.replace(route.to + location.search); return; }
+    document.documentElement.classList.remove('igf-boot'); // the right screen is drawn below, before the next paint
     noteTrail();
 
     const s = load();
@@ -879,9 +891,20 @@
     document.body.appendChild(w);
   }
 
-  injectCSS();
+  // At document-start the page may not even have its <html> element yet: wait for it.
+  function whenRoot(fn) {
+    if (document.documentElement) return fn();
+    const mo = new MutationObserver(() => { if (document.documentElement) { mo.disconnect(); fn(); } });
+    mo.observe(document, { childList: true });
+  }
+  whenRoot(() => {
+    injectCSS();
+    if (classify(location.pathname).type !== 'home' || document.getElementById('igf-root')) return;
+    document.documentElement.classList.add('igf-boot');
+    setTimeout(() => document.documentElement.classList.remove('igf-boot'), 5000); // never leave a blank page
+  });
   async function start() {
-    await loadConn();
+    await Promise.all([loadConn(), loadTasteCache()]);
     await takeSetupFromHash();
     update(true);
     setInterval(() => { if (classify(location.pathname).type === 'allow') { scanTiles(); renderSaveButton(); } }, 800);
