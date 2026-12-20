@@ -28,7 +28,8 @@
 //   GET    /usage                   -> {today, month, limit, by_kind}   (estimated AI costs)
 //   PATCH  /usage                   { daily_usd }                     (0 = no limit)
 //   POST   /events/save             { event } -> item  (keep a found event in the library)
-//   PATCH  /events/prefs            { city?, likes?, sources?, hashtags? }
+//   PATCH  /events/prefs            { city?, likes?, sources?, hashtags?, sites? }   (sources, hashtags, sites belong to the chosen city)
+//   PATCH  /feeds                   { topic, city?, users }            (a creator list per topic and city for Instagram Focus; [] removes it)
 //
 // Secrets (Project Settings -> Edge Functions -> Secrets):
 //   SPACE_CODES        one library per person: "name:code,name:code" (e.g. "tobias:abc…,anna:xyz…")
@@ -213,6 +214,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
     if (req.method === "PATCH" && path === "/usage") return json(await setUsageLimit(body));
     if (req.method === "POST" && path === "/events/save") return json(await saveEvent(body), 201);
     if (req.method === "PATCH" && path === "/events/prefs") return json(await setEventPrefs(body));
+    if (req.method === "PATCH" && path === "/feeds") return json(await setFeed(body));
     if (parts[0] === "interests") {
       if (req.method === "POST" && parts.length === 1) return json(await createInterest(body), 201);
       if (req.method === "POST" && parts[2] === "more") return json(await moreIdeas(parts[1]));
@@ -1009,10 +1011,11 @@ async function filterTiles(b: { query?: string; interests?: string; tiles?: { co
 // Taste: which creators and topics you like
 // ---------------------------------------------------------------------------
 type Signal = { u: string; saved: number; liked: number; commented: number; searched: number; following: number; last: number | null; cols: Record<string, number> };
-type CityLists = { sources: string[]; hashtags: string[] };
+type CityLists = { sources: string[]; hashtags: string[]; sites?: string[] };
+type Feed = { topic: string; city?: string | null; users: string[] };
 // sources/hashtags belong to the current city; every city keeps its own lists in "cities" (home and trips).
 type EventPrefs = { city?: string; likes?: string; sources?: string[]; hashtags?: string[]; cities?: Record<string, CityLists & { name: string }> };
-type TasteRow = { creators: Signal[]; topics: string[]; searches: string[]; prefs: { pinned?: string[]; hidden?: string[]; events?: EventPrefs; limits?: { daily_usd?: number } }; imported_at: string | null };
+type TasteRow = { creators: Signal[]; topics: string[]; searches: string[]; prefs: { pinned?: string[]; hidden?: string[]; events?: EventPrefs; feeds?: Feed[]; limits?: { daily_usd?: number } }; imported_at: string | null };
 const USER_RE = /^[a-z0-9._]{1,30}$/;
 const num = (v: unknown, max = 100000) => (typeof v === "number" && isFinite(v) && v > 0 ? Math.min(Math.round(v), max) : 0);
 
@@ -1093,7 +1096,7 @@ async function getTaste() {
     ...[...areaCount.entries()].sort((a, b) => b[1] - a[1]).map(([name, w]) => ({ name, weight: Math.round(w), source: "saved" })),
     ...row.topics.map((name) => ({ name, weight: 0, source: "instagram" })),
   ];
-  return { creators, topics, searches: row.searches.slice(0, 60), interests, events: eventPrefsOut(row.prefs.events), imported_at: row.imported_at };
+  return { creators, topics, searches: row.searches.slice(0, 60), interests, events: eventPrefsOut(row.prefs.events), feeds: feedsOut(row.prefs), imported_at: row.imported_at };
 }
 
 function tasteSummary(t: Awaited<ReturnType<typeof getTaste>> | null) {
@@ -1178,6 +1181,21 @@ function cityKey(c?: string | null) {
   const k = String(c ?? "").toLowerCase().replace(/,.*$/, "").replace(/\s+/g, " ").trim();
   return CITY_ALIAS[k] ?? k;
 }
+// Web calendars and magazines the event search reads first, until you set your own for a city.
+const DEFAULT_SITES: Record<string, string[]> = {
+  wien: [
+    "https://www.esel.at/", "https://www.pw-magazine.com/", "https://www.falter.at/", "https://www.1000thingsmagazine.com/de/",
+    "https://wienerin.at/lifestyle/genuss", "https://www.magdamagdas.com/", "https://insiderei.com/oesterreich/wien",
+    "https://www.art-navi.at/index.php/alle-kommenden-ausstellungen.html", "https://www.technoairlines.com/events/vienna", "https://ra.co/events/at/vienna",
+  ],
+  "buenos aires": [
+    "https://www.infobae.com/cultura/agenda-cultura/", "https://www.lanacion.com.ar/cultura/", "https://acromaticarevista.com/agenda/",
+    "https://turismo.buenosaires.gob.ar/es", "https://xn--agendaportea-khb.com.ar/", "https://www.timeout.com/es/buenos-aires", "https://ra.co/events/ar/buenosaires",
+  ],
+};
+function citySites(p: EventPrefs | undefined, city: string) {
+  return p?.cities?.[cityKey(city)]?.sites ?? DEFAULT_SITES[cityKey(city)] ?? [];
+}
 function cityLists(p: EventPrefs | undefined, city: string): CityLists {
   const own = p?.cities?.[cityKey(city)];
   if (own) return { sources: own.sources ?? [], hashtags: own.hashtags ?? [] };
@@ -1188,7 +1206,47 @@ function eventPrefsOut(p?: EventPrefs) {
   const city = p?.city || "Wien";
   const lists = cityLists(p, city);
   const cities = Object.values(p?.cities ?? {}).map((c) => ({ name: c.name, sources: c.sources.length, hashtags: c.hashtags.length }));
-  return { city, likes: p?.likes ?? "", sources: lists.sources, hashtags: lists.hashtags, cities };
+  return { city, likes: p?.likes ?? "", sources: lists.sources, hashtags: lists.hashtags, sites: citySites(p, city), cities };
+}
+
+const isEventsTopic = (t: string) => /^(events?|veranstaltungen)$/i.test(t.trim());
+function feedsOut(prefs: TasteRow["prefs"]) {
+  const own = (prefs.feeds ?? []).filter((f) => !isEventsTopic(f.topic));
+  const ev = prefs.events;
+  const events: Feed[] = ev?.cities
+    ? Object.values(ev.cities).filter((c) => c.sources?.length).map((c) => ({ topic: "Events", city: c.name, users: c.sources }))
+    : ev?.sources?.length ? [{ topic: "Events", city: ev.city || "Wien", users: ev.sources }] : [];
+  return [...events, ...own].map((f) => ({ topic: f.topic, city: f.city || null, users: f.users }));
+}
+
+// Food lists of a city count for the event search too (pop-ups, openings).
+function feedUsers(prefs: TasteRow["prefs"], topic: string, city: string) {
+  return (prefs.feeds ?? []).filter((f) => f.topic.toLowerCase().startsWith(topic) && (!f.city || cityKey(f.city) === cityKey(city))).flatMap((f) => f.users);
+}
+
+async function setFeed(b: Item) {
+  const topic = str(b.topic, 60);
+  if (!topic) throw new Error("Give the feed a topic");
+  const city = str(b.city, 80) ?? null;
+  const users = [...new Set(strs(b.users, 120).map((u) => u.toLowerCase().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//, "").replace(/\/.*$/, "")).filter((u) => USER_RE.test(u)))].slice(0, 60);
+  if (isEventsTopic(topic)) {
+    // Events lists are the event sources of that city.
+    const row = await tasteRow();
+    const ev: EventPrefs = row.prefs.events ?? {};
+    const home = ev.city || "Wien";
+    await setEventPrefs({ city: city ?? home, sources: users });
+    if (cityKey(city ?? home) !== cityKey(home)) await setEventPrefs({ city: home }); // stay on the current city
+    return feedsOut((await tasteRow()).prefs);
+  }
+  const row = await tasteRow();
+  const feeds = (row.prefs.feeds ?? []).filter((f) => !(f.topic.toLowerCase() === topic.toLowerCase() && cityKey(f.city) === cityKey(city)));
+  if (users.length) feeds.push({ topic, city, users });
+  const { error } = await db.from("taste").upsert({
+    id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
+    prefs: { ...row.prefs, feeds }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+  return feedsOut({ ...row.prefs, feeds });
 }
 
 async function setEventPrefs(b: Item) {
@@ -1202,9 +1260,13 @@ async function setEventPrefs(b: Item) {
   const city = next.city || "Wien";
   const lists = cityLists(next, city);
   if ("sources" in b) lists.sources = [...new Set(strs(b.sources, 120).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))];
+  if ("sites" in b) {
+    const own = strs(b.sites, 300).map((u) => /^https?:\/\//i.test(u) ? u : "https://" + u).filter((u) => { try { return !!new URL(u).hostname.includes("."); } catch { return false; } });
+    lists.sites = [...new Set(own)].slice(0, 20);
+  } else if (next.cities![cityKey(city)]?.sites) lists.sites = next.cities![cityKey(city)].sites;
   if ("hashtags" in b) lists.hashtags = [...new Set(strs(b.hashtags, 40).map((t) => t.toLowerCase().replace(/^#/, "").replace(/[^\p{L}\p{N}_]/gu, "")).filter(Boolean))];
-  if ("sources" in b || "hashtags" in b || next.cities![cityKey(city)]) next.cities![cityKey(city)] = { name: next.cities![cityKey(city)]?.name ?? city, ...lists };
-  if (!lists.sources.length && !lists.hashtags.length) delete next.cities![cityKey(city)];
+  if ("sources" in b || "hashtags" in b || "sites" in b || next.cities![cityKey(city)]) next.cities![cityKey(city)] = { name: next.cities![cityKey(city)]?.name ?? city, ...lists };
+  if (!lists.sources.length && !lists.hashtags.length && !lists.sites) delete next.cities![cityKey(city)];
   next.sources = lists.sources; next.hashtags = lists.hashtags; // what Instagram Focus reads
   const { error } = await db.from("taste").upsert({
     id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
@@ -1224,12 +1286,12 @@ async function eventsFolder(): Promise<string | null> {
   return data?.id ?? null;
 }
 
-const SCOUT_SYSTEM = `Du suchst Veranstaltungen für ein Paar, das gezielt ausgeht, statt sich von Algorithmen berieseln zu lassen: Partys, Clubs, Konzerte, Live-Musik, Food-Pop-ups, Märkte, Festivals, Kultur. Zuhause sind sie in Wien, oft aber auf Reisen – es gilt die genannte Stadt.
+const SCOUT_SYSTEM = `Du suchst Veranstaltungen für ein Paar, das gezielt ausgeht, statt sich von Algorithmen berieseln zu lassen: Partys, Clubs, Konzerte, Live-Musik, Food-Pop-ups und neue Lokale, Märkte, Festivals, Vernissagen, Ausstellungseröffnungen, Kunst und Kultur. Zuhause sind sie in Wien, oft aber auf Reisen – es gilt die genannte Stadt.
 Suche im Web nach konkreten Terminen im angegebenen Zeitraum: Programme von Lokalen, Clubs und Veranstaltern, Stadtmagazine und Kalender (in Wien z. B. Falter, Resident Advisor, wien.info, oeticket, Stadtbekannt; anderswo die lokalen Entsprechungen), Ankündigungen von Pop-ups.
 Nur Termine, die du in einer Quelle gefunden hast und die im Zeitraum liegen. Nichts erfinden; Datum, Uhrzeit und Ort genau wie in der Quelle. Lieber 6 gute als 15 vage. Pro Termin: Name, Datum und Uhrzeit, Ort mit Adresse, Art, Preis falls bekannt, Link zur Quelle, ein Satz, warum es zum Paar passt. Antworte auf Deutsch.`;
 
 /** Search the web for events, then turn the findings into a clean list. */
-async function scoutEvents(o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[] }) {
+async function scoutEvents(o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[]; sites?: string[] }) {
   if (!anthropic) throw new Error("Finding events needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
   const today = viennaDate();
   const ask = [
@@ -1238,6 +1300,7 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
     `Gesucht: ${o.query}`,
     o.likes ? `Was ihnen bei Events gefällt: ${o.likes}` : "",
     o.taste ? `Was sie sonst mögen:\n${o.taste}` : "",
+    o.sites?.length ? `Lies zuerst diese Kalender und Stadtmagazine für ${o.city} (mit web_fetch, auch ihre Unterseiten für Termine, Events, Agenda oder Ausstellungen):\n${o.sites.join("\n")}` : "",
     o.follows?.length ? `Instagram-Accounts in ${o.city}, denen sie folgen (Veranstalter, Clubs, Lokale, Kollektive): ${o.follows.slice(0, 40).map((u) => "@" + u).join(" ")}. Schau zuerst, ob diese im Zeitraum etwas ankündigen – über ihre Websites, Resident Advisor, Eventbrite, Passline, Ticket-Seiten oder Berichte. Instagram selbst kannst du nicht lesen.` : "",
   ].filter(Boolean).join("\n");
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: ask }];
@@ -1246,7 +1309,10 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
   for (let round = 0; round < 4; round++) {
     const r = await anthropic.messages.create({
       model: MODEL, max_tokens: 8000, system: SCOUT_SYSTEM, messages,
-      tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 3 }],
+      tools: [
+        { type: "web_search_20260318", name: "web_search", max_uses: 4 },
+        { type: "web_fetch_20260318", name: "web_fetch", max_uses: 8, max_content_tokens: 15000 },
+      ],
     });
     await track("events", r);
     for (const b of r.content) {
@@ -1272,7 +1338,8 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
 
 async function findEvents(b: Item) {
   if (!anthropic) throw new Error("Finding events needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
-  const raw: EventPrefs | undefined = (await tasteRow()).prefs.events;
+  const taste = await tasteRow();
+  const raw: EventPrefs | undefined = taste.prefs.events;
   const prefs = eventPrefsOut(raw);
   const today = viennaDate();
   let from = typeof b.from === "string" && ISO_DAY.test(b.from) && b.from >= today ? b.from : today;
@@ -1290,10 +1357,10 @@ async function findEvents(b: Item) {
   await checkBudget();
   const { data: row, error } = await db.from("event_finds").insert({ kind: "search", query, city, date_from: from, date_to: to }).select().single();
   if (error) throw error;
-  return await fillFind(row.id, { query, city, from, to, likes: prefs.likes, follows: cityLists(raw, city).sources });
+  return await fillFind(row.id, { query, city, from, to, likes: prefs.likes, follows: [...new Set([...cityLists(raw, city).sources, ...feedUsers(taste.prefs, "food", city)])], sites: citySites(raw, city) });
 }
 
-async function fillFind(id: string, o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[] }) {
+async function fillFind(id: string, o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[]; sites?: string[] }) {
   try {
     const events = await scoutEvents(o);
     const { data } = await db.from("event_finds").update({ events, status: "ready", error: null }).eq("id", id).select().single();

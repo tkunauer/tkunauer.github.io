@@ -480,3 +480,5 @@ a.link-btn { text-decoration: none; }
 .place-panel .group-name:first-child { margin-top: 0; }
 .loose.places-link { background: var(--accent-soft); }
 .loose.places-link > .li:first-child { color: var(--accent); }
+.feed-card summary { display: flex; align-items: baseline; }
+.feed-card textarea { margin-top: 10px; }

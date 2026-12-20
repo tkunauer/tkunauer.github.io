@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.13.1
+// @version      2.14.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.13.1'; // keep in sync with @version above
+  const VERSION = '2.14.0'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -317,6 +317,21 @@
     #igf-root label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
     #igf-root .igf-foot { margin-top: 28px; text-align: center; }
     #igf-root .igf-foot a { color: inherit; }
+    /* Feeds: the newest posts of the accounts you chose for a topic, newest first. */
+    #igf-root .igf-chip.igf-on, #igf-root button.igf-chip.igf-on { background: var(--text); color: var(--bg); }
+    #igf-root .igf-feedrow { display: flex; gap: 8px; flex-wrap: wrap; }
+    #igf-root .igf-topic { flex: 1 1 140px; text-align: left; background: var(--chip); color: var(--text); border-radius: 12px; padding: 12px 14px; }
+    #igf-root button.igf-topic:hover { background: var(--chip-hover); }
+    #igf-root .igf-topic strong { display: block; font-size: 15px; }
+    #igf-root .igf-topic span { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
+    #igf-root .igf-status { color: var(--muted); font-size: 13px; margin: 10px 0 4px; }
+    #igf-root .igf-post { display: block; color: var(--text); text-decoration: none; border-bottom: 1px solid var(--line); padding: 14px 0; }
+    #igf-root .igf-post-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; margin-bottom: 8px; }
+    #igf-root .igf-post-head strong { font-weight: 600; }
+    #igf-root .igf-post img { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; border-radius: 6px; background: var(--chip); display: block; }
+    #igf-root .igf-post p { margin-top: 8px; font-size: 14px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+    #igf-root .igf-post .igf-kind { color: var(--muted); font-size: 12px; }
+    #igf-root .igf-failed { margin-top: 14px; }
 
     #igf-pill {
       position: fixed; right: 12px; bottom: 76px; z-index: 2147483645;
@@ -419,7 +434,7 @@
       tasteCache = t; tasteAt = Date.now();
       if (gm && gm.setValue) Promise.resolve(gm.setValue('igf.taste', JSON.stringify(t))).catch(() => {}); // shown straight away next time
       const r = document.getElementById('igf-root');
-      if (r && r.dataset.screen === 'home' && !r.contains(document.activeElement)) renderHome();
+      if (r && r.dataset.screen === 'home' && !r.contains(document.activeElement)) renderHome(); // an open feed stays as it is
     }).catch(() => { tasteAt = Date.now(); }).finally(() => { tasteLoading = false; });
   }
 
@@ -454,8 +469,158 @@
     ]);
   }
 
+  /* ------------------------------------------------------------------ *
+   * Feeds: your own lists of accounts per topic (and city), set in the Library under "What we like".
+   * Their newest posts are loaded here, in your own browser, gently: one account after the other,
+   * at most 15 per topic, and kept for 6 hours.
+   * ------------------------------------------------------------------ */
+  const FEED_KEY = 'igf.feedOpen', CITY_KEY = 'igf.feedCity', POSTS_PREFIX = 'igf.p.', PAUSE_KEY = 'igf.feedPause';
+  const FEED_TTL = 6 * 3600 * 1000, FEED_MAX = 15, FEED_DAYS = 21;
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* full or blocked */ } };
+  const cityKeyOf = (c) => { const k = String(c || '').toLowerCase().trim(); return ({ vienna: 'wien', viena: 'wien', baires: 'buenos aires', caba: 'buenos aires' })[k] || k; };
+  function feedCity() {
+    const ev = (tasteCache && tasteCache.events) || {};
+    return lsGet(CITY_KEY, null) || ev.city || 'Wien';
+  }
+  // Topics for the chosen city: lists without a city count everywhere.
+  function feedTopics(city) {
+    const feeds = (tasteCache && tasteCache.feeds) || [];
+    const byTopic = new Map();
+    feeds.filter((f) => !f.city || cityKeyOf(f.city) === cityKeyOf(city)).forEach((f) => {
+      const t = byTopic.get(f.topic) || { topic: f.topic, users: [] };
+      f.users.forEach((u) => { if (!t.users.includes(u)) t.users.push(u); });
+      byTopic.set(f.topic, t);
+    });
+    return [...byTopic.values()];
+  }
+  function feedCities() {
+    const feeds = (tasteCache && tasteCache.feeds) || [];
+    const seen = new Map();
+    [feedCity(), ...feeds.map((f) => f.city).filter(Boolean)].forEach((c) => { if (!seen.has(cityKeyOf(c))) seen.set(cityKeyOf(c), c); });
+    return [...seen.values()];
+  }
+  function postsFrom(json, u) {
+    const user = json && json.data && json.data.user;
+    if (!user) return null;
+    const edges = (user.edge_owner_to_timeline_media && user.edge_owner_to_timeline_media.edges) || [];
+    return edges.map((e) => e.node).filter(Boolean).map((n) => ({
+      u, code: n.shortcode, at: (n.taken_at_timestamp || 0) * 1000, video: !!n.is_video,
+      reel: n.product_type === 'clips', img: n.thumbnail_src || n.display_url || '',
+      text: ((((n.edge_media_to_caption || {}).edges || [])[0] || {}).node || {}).text || '',
+      pinned: Array.isArray(n.pinned_for_users) && n.pinned_for_users.length > 0,
+    })).filter((x) => x.code);
+  }
+  async function fetchPosts(u) {
+    const cached = lsGet(POSTS_PREFIX + u, null);
+    if (cached && Date.now() - cached.at < FEED_TTL) return { posts: cached.posts, cached: true };
+    const res = await fetch('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(u), {
+      credentials: 'include', headers: { 'X-IG-App-ID': '936619743392459', 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    if (res.status === 429 || res.status === 401 || res.status === 403) { const e = new Error('slow down'); e.stop = true; throw e; }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const posts = postsFrom(await res.json(), u);
+    if (!posts) throw new Error('no data');
+    lsSet(POSTS_PREFIX + u, { at: Date.now(), posts });
+    return { posts, cached: false };
+  }
+  function ago(ms) {
+    const h = Math.max(1, Math.round((Date.now() - ms) / 3600000));
+    return h < 24 ? h + ' h' : Math.round(h / 24) + ' d';
+  }
+  function postCard(x) {
+    return el('a', { class: 'igf-post', href: '/' + (x.reel ? 'reel' : 'p') + '/' + x.code + '/' }, [
+      el('div', { class: 'igf-post-head' }, [el('strong', { text: '@' + x.u }), el('span', { class: 'igf-muted', text: ago(x.at) + (x.video ? ' · video' : '') })]),
+      x.img ? el('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : null,
+      x.text ? el('p', { text: x.text }) : null,
+    ]);
+  }
+  let feedRun = 0;
+  function renderFeed(topic) {
+    sessionStorage.setItem(FEED_KEY, topic);
+    const city = feedCity();
+    const t = feedTopics(city).find((x) => x.topic === topic);
+    const r = root();
+    r.dataset.screen = 'feed';
+    r.textContent = '';
+    fitAroundInstagramNav();
+    const back = () => { sessionStorage.removeItem(FEED_KEY); feedRun++; renderHome(); };
+    const top = el('div', { class: 'igf-top' }, [el('div', { class: 'igf-top-in' }, [
+      el('button', { class: 'igf-icon', type: 'button', 'aria-label': 'Back', style: 'transform:scaleX(-1)', on: { click: back } }, [svgIcon('chevron')]),
+      el('h1', null, [topic, el('small', { text: city })]),
+    ])]);
+    const status = el('p', { class: 'igf-status', text: '' });
+    const list = el('div');
+    const failed = el('div', { class: 'igf-failed' });
+    const wrap = el('div', { class: 'igf-wrap' }, [status, list, failed]);
+    r.append(top, wrap);
+    if (!t || !t.users.length) { status.textContent = 'No accounts in this feed yet – add them in the Library under “What we like”.'; return; }
+
+    // Big lists: show everything already loaded, and fetch the 15 accounts that waited longest – the rest follow next time.
+    const age = (u) => { const c = lsGet(POSTS_PREFIX + u, null); return c ? c.at : 0; };
+    const fresh = (u) => Date.now() - age(u) < FEED_TTL;
+    const users = [...t.users.filter(fresh), ...t.users.filter((u) => !fresh(u)).sort((a, b) => age(a) - age(b)).slice(0, FEED_MAX)];
+    const all = [];
+    const since = Date.now() - FEED_DAYS * 86400000;
+    const draw = () => {
+      list.textContent = '';
+      all.filter((x) => x.at >= since).sort((a, b) => b.at - a.at).forEach((x) => list.appendChild(postCard(x)));
+      if (!list.firstChild && done) list.appendChild(el('p', { class: 'igf-muted', text: 'Nothing new in the last ' + FEED_DAYS + ' days.' }));
+    };
+    let done = false;
+    const run = ++feedRun;
+    const missing = [];
+    (async () => {
+      const pausedUntil = lsGet(PAUSE_KEY, 0);
+      for (let i = 0; i < users.length; i++) {
+        if (run !== feedRun || r.dataset.screen !== 'feed') return;
+        const u = users[i];
+        status.textContent = 'Loading ' + (i + 1) + ' of ' + users.length + ' accounts…';
+        const cached = lsGet(POSTS_PREFIX + u, null);
+        if (Date.now() < pausedUntil && !(cached && Date.now() - cached.at < FEED_TTL)) { if (cached) all.push(...cached.posts); else missing.push(u); continue; }
+        try {
+          const got = await fetchPosts(u);
+          all.push(...got.posts);
+          draw();
+          if (!got.cached) await new Promise((ok) => setTimeout(ok, 900 + Math.random() * 700)); // gently, like a person tapping through
+        } catch (e) {
+          if (cached) all.push(...cached.posts); else missing.push(u);
+          if (e.stop) { lsSet(PAUSE_KEY, Date.now() + 3600 * 1000); status.textContent = 'Instagram asked to slow down – showing what was loaded. Try again in an hour.'; }
+        }
+      }
+      done = true;
+      draw();
+      if (!/slow down/.test(status.textContent)) status.textContent = users.length + ' accounts · newest first · last ' + FEED_DAYS + ' days' + (t.users.length > users.length ? ' · ' + (t.users.length - users.length) + ' more next time' : '');
+      if (missing.length) {
+        failed.appendChild(el('p', { class: 'igf-label', text: 'Not loaded – open them yourself' }));
+        failed.appendChild(el('div', { class: 'igf-chips' }, missing.map((u) => el('a', { class: 'igf-chip', href: '/' + u + '/', text: '@' + u }))));
+      }
+    })();
+  }
+  function feedsBlock() {
+    const city = feedCity();
+    const topics = feedTopics(city);
+    const cities = feedCities();
+    if (!topics.length && cities.length < 2) return [];
+    const cityChip = (c) => el('button', { class: 'igf-chip' + (cityKeyOf(c) === cityKeyOf(city) ? ' igf-on' : ''), type: 'button', text: c,
+      on: { click: () => { lsSet(CITY_KEY, c); renderHome(); } } });
+    return [
+      el('h2', { text: 'Feeds' }),
+      cities.length > 1 ? el('div', { class: 'igf-chips', style: 'margin-bottom:10px' }, cities.map(cityChip)) : null,
+      topics.length ? el('div', { class: 'igf-feedrow' }, topics.map((t) => el('button', { class: 'igf-topic', type: 'button', on: { click: () => renderFeed(t.topic) } }, [
+        el('strong', { text: t.topic }), el('span', { text: t.users.length + (t.users.length === 1 ? ' account' : ' accounts') }),
+      ]))) : el('p', { class: 'igf-muted', text: 'No feeds for ' + city + ' yet.' }),
+    ];
+  }
+
   function renderHome() {
     loadTaste();
+    const openFeed = sessionStorage.getItem(FEED_KEY);
+    if (openFeed && feedTopics(feedCity()).some((t) => t.topic === openFeed)) {
+      const r0 = document.getElementById('igf-root');
+      if (!r0 || r0.dataset.screen !== 'feed') return renderFeed(openFeed);
+      return;
+    }
     const favs = ((tasteCache && tasteCache.creators) || []).filter((c) => !c.hidden).slice(0, 20);
     const interests = ((tasteCache && tasteCache.interests) || []).filter((i) => i.status !== 'paused').slice(0, 5);
     const oldSearches = ((tasteCache && tasteCache.searches) || []).filter((q) => !load().recent.includes(q)).slice(0, 8);
@@ -495,6 +660,8 @@
 
       favs.length ? el('div', { class: 'igf-stories', 'aria-label': 'Your creators' }, favs.map(storyRing)) : null,
 
+      ...feedsBlock(),
+
       ...(s.recent.length ? section('Recent', [el('div', { class: 'igf-chips' }, s.recent.map(chip))]) : []),
 
       ...(interests.length ? section('Our interests', interests.map((it) => {
@@ -533,7 +700,7 @@
       settings,
 
       el('p', { class: 'igf-muted igf-foot' }, [
-        'Instagram Focus ' + VERSION + ' · no feed, no Reels, no Explore · ',
+        'Instagram Focus ' + VERSION + ' · no algorithm, no Reels, no Explore · ',
         el('a', { href: '/accounts/login/', text: 'Log in' }),
       ]),
     ]);

@@ -811,6 +811,8 @@
     sources.value = sources.defaultValue = (prefs.sources || []).map((u) => '@' + u).join(' ');
     const tags = h('input', { class: 'input', placeholder: '#foodpopupwien #wienevents …', value: (prefs.hashtags || []).map((t) => '#' + t).join(' ') });
     tags.defaultValue = tags.value;
+    const sites = h('textarea', { class: 'input', rows: 4, placeholder: 'https://www.esel.at/ …' });
+    sites.value = sites.defaultValue = (prefs.sites || []).join('\n');
     const here = prefs.city || 'Wien';
     const others = (prefs.cities || []).filter((c) => c.name.toLowerCase() !== here.toLowerCase());
     const switchTo = async (name) => {
@@ -825,6 +827,7 @@
         const body = { city: city.value.trim(), likes: likes.value.trim() };
         if (sources.value !== sources.defaultValue || city.value.trim() === (prefs.city || 'Wien')) body.sources = sources.value.split(/[\s,]+/).filter(Boolean);
         if (tags.value !== tags.defaultValue || city.value.trim() === (prefs.city || 'Wien')) body.hashtags = tags.value.split(/[\s,]+/).filter(Boolean);
+        if (sites.value !== sites.defaultValue) body.sites = sites.value.split(/[\s,]+/).filter(Boolean);
         const p = await api('PATCH', '/events/prefs', body);
         eventsData = Object.assign(eventsData || { finds: [] }, { prefs: p }); saveCache(); toast('Saved – used for your event searches');
         render();
@@ -836,6 +839,7 @@
       h('label', { class: 'field', text: 'What we like at events' }), likes,
       h('label', { class: 'field', text: 'Event sources in ' + here + ' – clubs, venues, pop-ups you follow' }), sources,
       h('label', { class: 'field', text: 'Hashtags to check' }), tags,
+      h('label', { class: 'field', text: 'Websites with calendars for ' + here + ' – read first by the event search' }), sites,
       h('div', { class: 'hint', text: 'The event search checks these first. They also show up in Instagram Focus under “Events”.' }),
       h('div', { style: 'margin-top:14px' }, save));
     return h('details', { class: 'panel' }, h('summary', { text: 'Our event taste & sources' }), form);
@@ -1792,9 +1796,62 @@
       ...body);
   }
 
+  /* Feeds: a creator list per topic (and city) – Instagram Focus shows their newest posts as one calm feed. */
+  const usersText = (us) => (us || []).map((u) => '@' + u).join(' ');
+  const splitUsers = (v) => v.split(/[\s,]+/).filter(Boolean);
+  async function saveFeed(topic, city, users) {
+    const feeds = await api('PATCH', '/feeds', { topic, city: city || null, users });
+    taste = Object.assign(taste || {}, { feeds }); saveCache();
+    if (/^(events?|veranstaltungen)$/i.test(topic)) api('GET', '/events').then((ev) => { if (ev) { eventsData = ev; saveCache(); } }).catch(() => {});
+    return feeds;
+  }
+  function feedCard(f) {
+    const ta = h('textarea', { class: 'input', rows: 3 });
+    ta.value = usersText(f.users);
+    const title = f.topic + (f.city ? ' · ' + f.city : '');
+    return h('details', { class: 'panel feed-card' },
+      h('summary', null, h('strong', { text: title }), h('span', { class: 'hint', style: 'margin:0 0 0 8px', text: f.users.length + ' accounts' })),
+      ta,
+      h('div', { class: 'row-btns', style: 'margin-top:10px;display:flex;gap:8px' },
+        h('button', { class: 'btn small', type: 'button', text: 'Save', onclick: async (e) => {
+          e.target.disabled = true;
+          try { await saveFeed(f.topic, f.city, splitUsers(ta.value)); toast('Saved: ' + title); render(); } catch (err) { toast(err.message); e.target.disabled = false; }
+        } }),
+        h('button', { class: 'btn small secondary', type: 'button', text: 'Remove', onclick: async () => {
+          if (!confirm('Remove the feed “' + title + '”?')) return;
+          try { await saveFeed(f.topic, f.city, []); render(); } catch (err) { toast(err.message); }
+        } })));
+  }
+  function newFeedForm() {
+    const topic = h('input', { class: 'input', placeholder: 'Topic, e.g. Food', list: 'feed-topics' });
+    const city = h('input', { class: 'input', placeholder: 'City – empty for everywhere' });
+    const users = h('textarea', { class: 'input', rows: 2, placeholder: '@account @another …' });
+    const names = ['Events', ...topics().map((t) => t.name)];
+    return h('details', { class: 'panel' }, h('summary', { text: '+ New feed' }),
+      h('form', { onsubmit: async (e) => {
+        e.preventDefault();
+        if (!topic.value.trim() || !users.value.trim()) return toast('Add a topic and some accounts');
+        try { await saveFeed(topic.value.trim(), city.value.trim(), splitUsers(users.value)); toast('Feed added'); render(); } catch (err) { toast(err.message); }
+      } },
+        h('datalist', { id: 'feed-topics' }, names.map((n) => h('option', { value: n }))),
+        h('label', { class: 'field', text: 'Topic' }), topic,
+        h('label', { class: 'field', text: 'City (optional)' }), city,
+        h('label', { class: 'field', text: 'Instagram accounts' }), users,
+        h('div', { style: 'margin-top:12px' }, h('button', { class: 'btn', type: 'submit', text: 'Add feed' }))));
+  }
+  function feedsSection(list) {
+    const feeds = (taste && taste.feeds) || [];
+    list.append(h('div', { class: 'section-title' }, 'Feeds'));
+    list.append(h('p', { class: 'hint', style: 'margin:0 0 12px' }, 'One list of accounts per topic, optionally per city. Instagram Focus shows their newest posts as a feed – choose the city there when you travel. “Events” lists are also what the event search checks first.'));
+    const byTopic = [...feeds].sort((a, b) => a.topic.localeCompare(b.topic) || String(a.city || '').localeCompare(String(b.city || '')));
+    byTopic.forEach((f) => list.append(feedCard(f)));
+    list.append(newFeedForm());
+  }
+
   function renderTaste(list) {
     const all = taste && taste.creators || [];
     const ints = taste && taste.interests || [];
+    if (!isDemo()) feedsSection(list);
     list.append(h('div', { class: 'section-title' }, 'Our interests'));
     const active = ints.filter((i) => i.status !== 'paused'), paused = ints.filter((i) => i.status === 'paused');
     active.forEach((it) => list.append(interestCard(it)));
