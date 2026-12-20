@@ -728,6 +728,7 @@ const RULES = `Regeln:
 - Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false.
 - Wähle für folder den passendsten Ordner aus der Liste (den genauesten Unterordner) und schreib den Pfad exakt wie in der Liste. Passt keiner, leer lassen.
 - Bei Rezepten füllst du "chef" als persönlicher Küchenchef des Paares: ein Restaurantkoch, dessen Ideen in einer normalen Haushaltsküche machbar bleiben. Standards: raffiniert, nichts Langweiliges; lokale und saisonale Produkte, gern etwas premium; möglichst viel vorbereitbar. Zuhause kocht das Paar in ${CHEF_LOCATION}, es ist aber oft auf Reisen: nenne regionale Produkte von dort, außer der Beitrag oder die Notiz nennt einen anderen Ort – dann passend zu diesem. Sag ehrlich, wenn etwas zu aufwendig, nicht saisonal oder riskant ist, immer mit Alternative. Das Originalrezept bleibt unverändert, Ideen kommen nur in "chef".
+- Bei Orten (places) gibst du immer das Land an (country, auf Englisch wie die Länder-Ordner, z. B. „Japan“, „Austria“, „Spain“), wenn es aus dem Text oder der Stadt eindeutig hervorgeht.
 - Ohne Rezept: recipe und chef sind null, und du hältst dich kurz: summary höchstens 2 Sätze, tips nur das Wichtigste (höchstens 5 kurze Punkte), höchstens 6 tags. Bei Rezepten dagegen vollständig und gründlich.
 - Kündigt der Beitrag eine Veranstaltung an (Party, Club, Konzert, Live-Musik, Food-Pop-up, Markt, Festival, Ausstellung …), ist content_type "event" und du füllst "event": name; kind (club|party|concert|live_music|food|market|festival|culture|other); starts und ends als Ortszeit im Format JJJJ-MM-TTTHH:MM, ohne Uhrzeit nur JJJJ-MM-TT – das Jahr leitest du vom heutigen Datum ab (nächstes Vorkommen); date_text so wie im Beitrag; venue, address, city; price; url (Tickets oder Infos, nur wenn genannt); recurring (z. B. „jeden Samstag“); summary (ein Satz). Nennt der Beitrag mehrere Termine, nimm den nächsten und liste die anderen unter tips. Ordner: Events, falls vorhanden. Sonst ist event null.`;
 
@@ -786,7 +787,7 @@ function normalize(x: Item) {
     folder: str(x.folder ?? x.folder_path, 200),
     tags: strs(x.tags, 8).map((t) => t.toLowerCase()),
     recipe,
-    places: arr(x.places).map((p: Item) => ({ name: str(p?.name, 120) ?? "", city: str(p?.city, 80), area: str(p?.area, 120), kind: str(p?.kind, 60), note: str(p?.note, 400) })).filter((p) => p.name).slice(0, 30),
+    places: arr(x.places).map((p: Item) => ({ name: str(p?.name, 120) ?? "", city: str(p?.city, 80), country: str(p?.country, 60), area: str(p?.area, 120), kind: str(p?.kind, 60), note: str(p?.note, 400) })).filter((p) => p.name).slice(0, 30),
     tips: strs(x.tips, 15),
     chef,
     event: normEvent(x.event),
@@ -850,7 +851,7 @@ const Extraction = z.object({
     ingredients: z.array(z.object({ quantity: z.string().nullable(), item: z.string(), group: z.string().nullable() })),
     steps: z.array(z.string()),
   }).nullable(),
-  places: z.array(z.object({ name: z.string(), city: z.string().nullable(), area: z.string().nullable(), kind: z.string().nullable(), note: z.string().nullable() })),
+  places: z.array(z.object({ name: z.string(), city: z.string().nullable(), country: z.string().nullable(), area: z.string().nullable(), kind: z.string().nullable(), note: z.string().nullable() })),
   tips: z.array(z.string()),
   chef: z.object({
     verdict: z.string(), refinement: z.enum(["raffiniert", "solide", "eher langweilig"]), difficulty: z.enum(["einfach", "mittel", "aufwendig"]),
@@ -1302,7 +1303,7 @@ async function saveEvent(b: Item) {
     url, source: ig ? "instagram" : "web", ig_code: ig?.code ?? null,
     folder_id: await eventsFolder(), auto_filed: false,
     title: ev.name, summary: ev.summary, content_type: "event", event: ev, tags: [ev.kind],
-    places: ev.venue ? [{ name: ev.venue, city: ev.city, area: ev.address, kind: null, note: null }] : [],
+    places: ev.venue ? [{ name: ev.venue, city: ev.city, country: null, area: ev.address, kind: null, note: null }] : [],
     status: "ready",
   }).select().single();
   if (error) throw error;
@@ -1447,7 +1448,7 @@ function searchText(i: Item, folders: Folder[]) {
   return {
     strong: [i.title, (i.tags ?? []).join(" ")].join(" ").toLowerCase(),
     medium: [folderPath(folders, i.folder_id), arr(r.ingredients).map((x: Item) => x.item).join(" "),
-      arr(i.places).map((p: Item) => [p.name, p.city, p.area, p.kind].join(" ")).join(" "), c.course, c.difficulty].join(" ").toLowerCase(),
+      arr(i.places).map((p: Item) => [p.name, p.city, p.country, p.area, p.kind].join(" ")).join(" "), c.course, c.difficulty].join(" ").toLowerCase(),
     weak: [i.summary, i.caption, i.note, i.author, strs(i.tips).join(" "), strs(r.steps).join(" "), c.verdict, strs(c.upgrades).join(" ")].join(" ").toLowerCase(),
   };
 }
@@ -1478,7 +1479,7 @@ function condensed(i: Item, folders: Folder[], max: number) {
     r ? `Schritte: ${strs(r.steps).join(" / ")}` : "",
     r && (r.servings || r.total_time) ? `Portionen/Zeit: ${[r.servings, r.total_time].filter(Boolean).join(", ")}` : "",
     c ? `Küchenchef: ${c.verdict} Aufwand ${c.difficulty}, ${c.course}. Verfeinern: ${strs(c.upgrades).join("; ")}. Saison: ${c.season_note}` : "",
-    arr(i.places).length ? `Orte: ${arr(i.places).map((p: Item) => [p.name, p.area, p.city, p.note].filter(Boolean).join(", ")).join(" | ")}` : "",
+    arr(i.places).length ? `Orte: ${arr(i.places).map((p: Item) => [p.name, p.area, p.city, p.country, p.note].filter(Boolean).join(", ")).join(" | ")}` : "",
     strs(i.tips).length ? `Tipps: ${strs(i.tips).join("; ")}` : "",
     i.note ? `Unsere Notiz: ${i.note}` : "",
     !r && !arr(i.places).length && i.caption ? `Text: ${String(i.caption).slice(0, 400)}` : "",
@@ -1505,7 +1506,7 @@ const ANALYSIS_SCHEMA = {
     folder: { type: "string", description: "Ordnerpfad wie in list_folders, z. B. 'Recipes › Asian'" },
     tags: { type: "array", items: { type: "string" } },
     recipe: { type: ["object", "null"], description: "{servings, total_time, complete, notes, ingredients:[{quantity,item,group}], steps:[...]}" },
-    places: { type: "array", items: { type: "object" }, description: "[{name, city, area, kind, note}]" },
+    places: { type: "array", items: { type: "object" }, description: "[{name, city, country, area, kind, note}]" },
     tips: { type: "array", items: { type: "string" } },
     event: { type: ["object", "null"], description: "Bei Veranstaltungen: {name, kind (club|party|concert|live_music|food|market|festival|culture|other), starts, ends (JJJJ-MM-TTTHH:MM Ortszeit), date_text, venue, address, city, price, url, recurring, summary}" },
     chef: { type: ["object", "null"], description: "Küchenchef-Auswertung: {verdict, refinement (raffiniert|solide|eher langweilig), difficulty (einfach|mittel|aufwendig), active_time, course, upgrades[], local_seasonal[{ingredient,suggestion}], in_season_now, season_note, prep_ahead[{what,when,how}], storage_safety[], leftovers[], warnings[], pairing}" },

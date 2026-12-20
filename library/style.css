@@ -474,3 +474,9 @@ a.link-btn { text-decoration: none; }
 .usage-list { list-style: none; margin: 8px 0 0; padding: 0; font-size: 14px; }
 .usage-list li { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .usage-list li span:last-child { font-variant-numeric: tabular-nums; color: var(--muted); }
+.places .pfrom { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.places .pfrom a { color: inherit; }
+.place-panel .group-name { margin-top: 12px; }
+.place-panel .group-name:first-child { margin-top: 0; }
+.loose.places-link { background: var(--accent-soft); }
+.loose.places-link > .li:first-child { color: var(--accent); }

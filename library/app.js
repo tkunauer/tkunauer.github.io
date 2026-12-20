@@ -363,11 +363,12 @@
     const folder = r.kind === 'folder' && r.id ? byId().get(r.id) : null;
     const isInbox = r.kind === 'inbox';
     const isTaste = r.kind === 'taste';
-    const top = folder ? topOf(folder.id) : null;
+    const isPlaces = r.kind === 'places';
+    const top = folder ? topOf(folder.id) : isPlaces ? travelTopic() : null;
     const isEvents = r.kind === 'events' || isEventsTopic(top);
-    const title = isEvents ? 'Events' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
+    const title = isEvents ? 'Events' : isPlaces ? 'Places' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
     const titleIcon = isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox ? 'inbox' : null;
-    const searchInput = h('input', { type: 'search', placeholder: top && !isEvents ? 'Search in ' + top.name + '…' : 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
+    const searchInput = h('input', { type: 'search', placeholder: isPlaces ? 'Search places…' : top && !isEvents ? 'Search in ' + top.name + '…' : 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
     searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
 
     const header = h('header', { class: 'topbar' },
@@ -379,17 +380,18 @@
         h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear'))),
       h('div', { class: 'search' }, icon('search'), searchInput));
 
-    const onPath = new Set(folder ? pathOf(folder.id).map((f) => f.id) : []);
-    const active = isEvents ? 'events' : isTaste ? 'taste' : isInbox ? 'inbox' : folder ? folder.id : 'home';
+    const onPath = new Set(folder ? pathOf(folder.id).map((f) => f.id) : isPlaces && top ? [top.id] : []);
+    const active = isEvents ? 'events' : isTaste ? 'taste' : isInbox ? 'inbox' : folder ? folder.id : isPlaces && top ? top.id : 'home';
     const list = h('main', { id: 'list' });
     app.append(h('div', { class: 'shell' },
       sideNav(active, onPath),
       h('div', { class: 'scrim', onclick: closeNav }),
       h('div', { class: 'content' }, header, list)),
-      h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder && !isEvents ? folder.id : null) }, icon('plus')));
+      h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder && !isEvents ? folder.id : isPlaces && top ? top.id : null) }, icon('plus')));
 
     function renderList() {
       list.textContent = '';
+      if (isPlaces) return renderPlaces(list, r.id);
       if (query.trim()) return renderSearch(list, query.trim(), isEvents ? null : top, renderList);
       if (isInbox) return renderUnsorted(list, renderList);
       if (isTaste) return renderTaste(list);
@@ -500,6 +502,12 @@
       list.append(row); centerActive(row);
     });
 
+    if (path.length === 1 && topicIcon(folder) === 'travel') {
+      const n = allPlaces().length;
+      if (n) list.append(h('a', { class: 'loose places-link', href: '#/places' }, line('travel'),
+        h('span', { text: 'All ' + n + ' places by country' }), line('chevron', 'go')));
+    }
+
     const ids = descendantIds(folder.id);
     let scope = items.filter((i) => i.folder_id && ids.has(i.folder_id));
 
@@ -533,6 +541,80 @@
     });
     const direct = scope.filter((i) => i.folder_id === folder.id);
     if (direct.length) renderShelf(list, direct, 'Not in a category yet');
+  }
+
+  /* ---------- Places by country ----------
+   * Every place from every post (a hiking post abroad included), grouped by country, then city. */
+  function travelTopic() { return topics().find((t) => topicIcon(t) === 'travel') || null; }
+  const COUNTRY_ALIAS = { 'österreich': 'Austria', 'wien': 'Austria', 'vienna': 'Austria', 'deutschland': 'Germany', 'schweiz': 'Switzerland',
+    'italien': 'Italy', 'spanien': 'Spain', 'frankreich': 'France', 'brasilien': 'Brazil', 'mexiko': 'Mexico', 'argentinien': 'Argentina',
+    'südkorea': 'South Korea', 'korea': 'South Korea', 'kambodscha': 'Cambodia', 'kirgistan': 'Kyrgyzstan', 'griechenland': 'Greece',
+    'ägypten': 'Egypt', 'kroatien': 'Croatia', 'niederlande': 'Netherlands', 'vereinigte staaten': 'USA', 'united states': 'USA', 'us': 'USA',
+    'vereinigtes königreich': 'United Kingdom', 'uk': 'United Kingdom', 'england': 'United Kingdom', 'schottland': 'United Kingdom', 'scotland': 'United Kingdom',
+    'georgien': 'Georgia', 'türkei': 'Turkey', 'tschechien': 'Czechia', 'slowenien': 'Slovenia', 'ungarn': 'Hungary', 'polen': 'Poland', 'dänemark': 'Denmark',
+    'schweden': 'Sweden', 'norwegen': 'Norway', 'marokko': 'Morocco', 'indonesien': 'Indonesia', 'kolumbien': 'Colombia' };
+  const CITY_COUNTRY = { 'wien': 'Austria', 'vienna': 'Austria', 'buenos aires': 'Argentina', 'paris': 'France', 'tokio': 'Japan', 'tokyo': 'Japan', 'kyoto': 'Japan',
+    'osaka': 'Japan', 'rio de janeiro': 'Brazil', 'são paulo': 'Brazil', 'mexico city': 'Mexico', 'mexiko-stadt': 'Mexico', 'cdmx': 'Mexico', 'madrid': 'Spain',
+    'barcelona': 'Spain', 'berlin': 'Germany', 'münchen': 'Germany', 'london': 'United Kingdom', 'new york': 'USA', 'rom': 'Italy', 'rome': 'Italy', 'mailand': 'Italy',
+    'milan': 'Italy', 'lissabon': 'Portugal', 'lisbon': 'Portugal', 'porto': 'Portugal', 'seoul': 'South Korea', 'tiflis': 'Georgia', 'tbilisi': 'Georgia' };
+  function countryName(c) { if (!c) return null; const t = String(c).trim(); return COUNTRY_ALIAS[t.toLowerCase()] || t; }
+  function placeCountry(p, i) {
+    if (p.country) return countryName(p.country);
+    const byCity = p.city && CITY_COUNTRY[String(p.city).trim().toLowerCase()];
+    if (byCity) return byCity;
+    // A post filed under Travel › <Country> tells us where it is.
+    const path = i.folder_id ? pathOf(i.folder_id) : [];
+    if (path.length > 1 && topicIcon(path[0]) === 'travel') return countryName(path[1].name);
+    return null;
+  }
+  function allPlaces() {
+    const seen = new Map();
+    items.forEach((i) => (i.places || []).forEach((p) => {
+      if (!p || !p.name) return;
+      const country = placeCountry(p, i) || 'Somewhere else';
+      const key = [p.name, p.city || '', country].join('|').toLowerCase();
+      const had = seen.get(key);
+      if (had) { if (!had.from.some((x) => x.id === i.id)) had.from.push(i); if (!had.note && p.note) had.note = p.note; return; }
+      seen.set(key, { ...p, country, from: [i] });
+    }));
+    return [...seen.values()];
+  }
+  function renderPlaces(list, only) {
+    const q = query.trim().toLowerCase();
+    const all = allPlaces().filter((p) => !q || [p.name, p.city, p.area, p.kind, p.note, p.country].join(' ').toLowerCase().includes(q));
+    const byCountry = new Map();
+    all.forEach((p) => { if (!byCountry.has(p.country)) byCountry.set(p.country, []); byCountry.get(p.country).push(p); });
+    const countries = [...byCountry.keys()].sort((a, b) => (a === 'Somewhere else') - (b === 'Somewhere else') || a.localeCompare(b));
+    if (only && !byCountry.has(only)) only = null;
+    const row = h('div', { class: 'subnav', role: 'navigation', 'aria-label': 'Countries' },
+      subChip('All', !only, () => go('#/places')),
+      countries.map((c) => subChip(c, only === c, () => go('#/places/' + encodeURIComponent(c)), byCountry.get(c).length)));
+    list.append(row); centerActive(row);
+    if (!all.length) {
+      list.append(h('div', { class: 'empty' }, h('strong', { text: q ? 'No place matches' : 'No places yet' }),
+        q ? '' : 'Places appear here once posts with restaurants, bars, shops or sights are analysed.'));
+      return;
+    }
+    (only ? [only] : countries).forEach((c) => {
+      const ps = byCountry.get(c);
+      list.append(h('div', { class: 'section-title shelf-title' }, h('span', null, c, h('span', { class: 'n', text: ' · ' + ps.length }))));
+      const byCity = new Map();
+      ps.forEach((p) => { const k = p.city || ''; if (!byCity.has(k)) byCity.set(k, []); byCity.get(k).push(p); });
+      const cities = [...byCity.keys()].sort((a, b) => (a === '') - (b === '') || byCity.get(b).length - byCity.get(a).length || a.localeCompare(b));
+      const panel = h('div', { class: 'panel place-panel' });
+      cities.forEach((city) => {
+        if (cities.length > 1 || city) panel.append(h('div', { class: 'group-name', text: city || 'Other places' }));
+        panel.append(h('ul', { class: 'places' }, byCity.get(city).sort((a, b) => a.name.localeCompare(b.name)).map((p) => {
+          const mq = [p.name, p.area, p.city, p.country !== 'Somewhere else' ? p.country : ''].filter(Boolean).join(', ');
+          return h('li', null,
+            h('div', { class: 'pname' }, h('a', { href: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(mq), target: '_blank', rel: 'noopener', text: p.name })),
+            h('div', { class: 'pmeta', text: [p.kind, p.area].filter(Boolean).join(' · ') }),
+            p.note ? h('div', { text: p.note, style: 'font-size:14px;margin-top:2px' }) : null,
+            h('div', { class: 'pfrom' }, 'From ', p.from.map((i, n) => [n ? ', ' : '', h('a', { href: '#/item/' + i.id, text: i.title || 'a saved post' })])));
+        })));
+      });
+      list.append(panel);
+    });
   }
 
   // A group of posts under a heading: a few rows (list view) or a swipeable row of tiles.
