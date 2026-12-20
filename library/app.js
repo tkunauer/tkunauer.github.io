@@ -390,7 +390,7 @@
       sideNav(active, onPath),
       h('div', { class: 'scrim', onclick: closeNav }),
       h('div', { class: 'content' }, header, list)),
-      h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder && !isEvents ? folder.id : isPlaces && top ? top.id : null) }, icon('plus')));
+      isFeeds ? null : h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder && !isEvents ? folder.id : isPlaces && top ? top.id : null) }, icon('plus')));
 
     function renderList() {
       list.textContent = '';
@@ -1875,6 +1875,31 @@
     list.append(newFeedForm());
   }
 
+  // One post of a feed: who and when, the picture on its own, the caption below, clear actions.
+  function feedPostCard(x, topic, onRemove) {
+    const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h ago' : Math.round(hh / 24) + (Math.round(hh / 24) === 1 ? ' day ago' : ' days ago'); };
+    let hue = 0; for (const ch of x.u) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
+    const open = igHref(x.permalink);
+    const media = x.img
+      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
+      : x.video
+        ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('video', { src: x.video + '#t=0.1', muted: true, playsinline: true, preload: 'metadata' }), h('span', { class: 'fp-play', text: '▶' }))
+        : h('a', { class: 'fp-media fp-ph', href: open, target: '_blank', rel: 'noopener', style: '--h:' + hue },
+          h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: x.reel ? 'Reel – watch on Instagram' : 'Open on Instagram' }));
+    const text = (x.text || '').trim();
+    const cap = text ? h('p', { class: 'fp-text', text }) : null;
+    const more = text.length > 220 ? h('button', { type: 'button', class: 'fp-more', text: 'more', onclick: () => { cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
+    return h('article', { class: 'fp-card' },
+      h('header', { class: 'fp-head' },
+        h('span', { class: 'fp-ava', style: '--h:' + hue, text: (x.u.replace(/[^a-z0-9]/gi, '')[0] || '@').toUpperCase() }),
+        h('span', { class: 'fp-who' }, h('strong', { text: x.u }), h('small', { text: (x.reel ? 'Reel · ' : x.video ? 'Video · ' : '') + ago(x.at) }))),
+      media,
+      text ? h('div', { class: 'fp-body' }, cap, more) : null,
+      h('footer', { class: 'fp-actions' },
+        h('a', { class: 'fp-btn', href: open, target: '_blank', rel: 'noopener' }, 'Open on Instagram ↗'),
+        h('button', { type: 'button', class: 'fp-btn fp-remove', onclick: onRemove }, '✕ Remove from ' + topic)));
+  }
+
   // Read a feed right here: the server fetches the newest posts through Instagram's official API.
   function renderFeedRead(list, key) {
     const at = key.lastIndexOf('@');
@@ -1883,9 +1908,10 @@
     const users = [...new Set(feeds.flatMap((f) => f.users))];
     const f0 = { topic, city: city || null, users };
     list.append(h('div', { class: 'feed-head' },
-      h('a', { class: 'loose', href: '#/feeds' }, icon('back'), h('span', { text: 'All feeds' })),
-      h('a', { class: 'feed-focus', href: focusFeedHref(f0), target: '_blank', rel: 'noopener', text: 'In Focus ↗' })));
-    list.append(h('div', { class: 'section-title' }, h('span', null, line(feedTopicIcon(topic)), ' ' + topic + (city ? ' · ' + city : ''))));
+      h('a', { class: 'feed-back', href: '#/feeds', text: '‹ All feeds' }),
+      h('a', { class: 'feed-focus', href: focusFeedHref(f0), target: '_blank', rel: 'noopener', text: 'Open in Focus ↗' })));
+    list.append(h('div', { class: 'feed-title' }, h('span', { class: 'feed-ico' }, line(feedTopicIcon(topic))),
+      h('span', null, h('strong', { text: topic }), h('small', { text: (city || 'Everywhere') + ' · ' + users.length + (users.length === 1 ? ' account' : ' accounts') }))));
     // Change the list right here: ✕ on a post takes its account out, the field adds one.
     const editUser = async (u, add) => {
       const mine = ((taste && taste.feeds) || []).filter((f) => f.topic === topic && (!city ? !f.city : String(f.city || '').toLowerCase() === city.toLowerCase()));
@@ -1896,13 +1922,13 @@
       toast(add ? '@' + u + ' added' : '@' + u + ' removed');
       render();
     };
-    const addIn = h('input', { type: 'text', placeholder: '@account to add', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+    const addIn = h('input', { type: 'text', placeholder: 'Add an account, e.g. @doenerveltliner', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
     list.append(h('form', { class: 'feed-add', onsubmit: async (e) => {
       e.preventDefault();
       const u = addIn.value.trim().toLowerCase().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//, '').replace(/\/.*$/, '');
       if (!/^[a-z0-9._]{1,30}$/.test(u)) return toast('That isn’t an Instagram name');
       try { await editUser(u, true); } catch (err) { toast(err.message); }
-    } }, addIn, h('button', { type: 'submit', class: 'btn secondary', text: '＋ Add' })));
+    } }, addIn, h('button', { type: 'submit', text: '＋ Add' })));
     const status = h('p', { class: 'hint', text: users.length ? 'Loading ' + users.length + ' accounts…' : 'No accounts in this feed yet.' });
     const posts = h('div', { class: 'feed-posts' });
     const miss = h('div');
@@ -1920,18 +1946,11 @@
         if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
         const ps = (res.posts || []).filter((x) => x.at >= since);
         posts.textContent = '';
-        ps.forEach((x) => posts.append(h('div', { class: 'feed-post' },
-          h('div', { class: 'feed-post-head' }, h('strong', { text: '@' + x.u }),
-            h('span', null, h('span', { text: ago(x.at) + (x.video ? ' · video' : '') }),
-              h('button', { type: 'button', class: 'feed-x', title: 'Remove @' + x.u + ' from this feed', 'aria-label': 'Remove @' + x.u + ' from this feed', text: '✕', onclick: async () => {
-                if (!confirm('Remove @' + x.u + ' from ' + topic + (city ? ' · ' + city : '') + '?')) return;
-                try { await editUser(x.u, false); } catch (err) { toast(err.message); }
-              } }))),
-          h('a', { class: 'feed-plink', href: igHref(x.permalink), target: '_blank', rel: 'noopener' },
-            x.img ? h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
-              : x.video ? h('video', { src: x.video + '#t=0.1', muted: true, playsinline: true, preload: 'metadata' }) : null,
-            x.text ? h('p', { text: x.text.length > 280 ? x.text.slice(0, 280) + '…' : x.text }) : null))));
-        status.textContent = users.length + ' accounts · newest first · last 21 days' + (res.pending ? ' · ' + res.pending + ' still loading' : '') + (res.slowed ? ' · Instagram asked to slow down, more later' : '');
+        ps.forEach((x) => posts.append(feedPostCard(x, topic, async () => {
+          if (!confirm('Remove @' + x.u + ' from ' + topic + (city ? ' · ' + city : '') + '?')) return;
+          try { await editUser(x.u, false); } catch (err) { toast(err.message); }
+        })));
+        status.textContent = 'Newest first · last 21 days' + (res.pending ? ' · ' + res.pending + ' still loading' : '') + (res.slowed ? ' · Instagram asked to slow down, more later' : '');
         if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing new' }), 'No posts in the last 21 days.'));
         miss.textContent = '';
         if ((res.missing || []).length) {
