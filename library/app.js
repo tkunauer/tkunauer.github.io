@@ -1851,6 +1851,11 @@
   function renderFeeds(list) {
     const feeds = (taste && taste.feeds) || [];
     list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Your own feeds: the accounts you follow, per topic and city – no algorithm. Tap one to read it in Instagram Focus (Safari); the lists are kept here. On a trip, switch the city in Focus.'));
+    if (taste && !Array.isArray(taste.feeds)) {
+      list.append(h('div', { class: 'empty' }, h('strong', { text: 'Server update needed' }),
+        'Your feeds are already prepared, but your server still runs the old code and does not send them. On the setup page (library/setup.html) tap “Copy server code”, paste it into the Supabase function “api” and deploy – then reload.'));
+      return;
+    }
     if (!feeds.length) list.append(h('div', { class: 'empty' }, h('strong', { text: 'No feeds yet' }), 'Add one below – e.g. Food · Wien with the accounts of your favourite places.'));
     const groups = new Map();
     const home = String((eventsData && eventsData.prefs && eventsData.prefs.city) || 'Wien').toLowerCase();
