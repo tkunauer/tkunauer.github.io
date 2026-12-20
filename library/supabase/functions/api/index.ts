@@ -24,7 +24,8 @@
 //   DELETE /folders/:id             (items and sub-folders move to the parent)
 //   GET    /events                  -> { prefs, finds, weekend, today, ai }  (starts the weekend preview on Thu–Sun)
 //   POST   /events/find             { q, city?, from?, to? } -> find  (live web search, needs the API key)
-//   POST   /events/weekly           -> find  (refresh the weekend preview)
+//   GET    /usage                   -> {today, month, limit, by_kind}   (estimated AI costs)
+//   PATCH  /usage                   { daily_usd }                     (0 = no limit)
 //   POST   /events/save             { event } -> item  (keep a found event in the library)
 //   PATCH  /events/prefs            { city?, likes?, sources?, hashtags? }
 //
@@ -46,6 +47,64 @@ const db = createClient(
 const SPACE_CODE = Deno.env.get("SPACE_CODE") ?? "";
 const anthropic = Deno.env.get("ANTHROPIC_API_KEY") ? new Anthropic() : null;
 const MODEL = "claude-haiku-5-5";
+
+// ---------------------------------------------------------------------------
+// What the AI costs: every call is logged with its tokens, so the app can show
+// the month's spending and stop at a daily limit.
+// Claude Haiku 5.5: $0.10 per million input tokens, $0.50 per million output tokens; web search $10 per 1000.
+// ---------------------------------------------------------------------------
+const PRICE = { input: 0.10 / 1e6, output: 0.50 / 1e6, search: 10 / 1000 };
+const DEFAULT_DAILY_USD = 0.5;
+type Usage = { input_tokens?: number | null; output_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null;
+  server_tool_use?: { web_search_requests?: number | null } | null };
+
+async function track(kind: string, r: { usage?: Usage | null }) {
+  const u = r.usage ?? {};
+  const input = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+  const output = u.output_tokens ?? 0;
+  const searches = u.server_tool_use?.web_search_requests ?? 0;
+  const cost = input * PRICE.input + output * PRICE.output + searches * PRICE.search;
+  const { error } = await db.from("usage_log").insert({ day: viennaDate(), kind, input_tokens: input, output_tokens: output, searches, cost_usd: cost });
+  if (error) console.warn("usage log failed", error.message);
+}
+
+async function dailyLimit() {
+  const v = (await tasteRow()).prefs.limits?.daily_usd;
+  return typeof v === "number" && isFinite(v) && v >= 0 ? v : DEFAULT_DAILY_USD;
+}
+
+async function spent(fromDay: string) {
+  const { data } = await db.from("usage_log").select("kind,cost_usd,day").gte("day", fromDay);
+  return data ?? [];
+}
+
+/** Stops new AI work once today's estimate reaches the daily limit (0 = no limit). */
+async function checkBudget() {
+  const limit = await dailyLimit();
+  if (!limit) return;
+  const today = (await spent(viennaDate())).reduce((n, r) => n + Number(r.cost_usd), 0);
+  if (today >= limit) throw new Error(`Today's AI limit of $${limit.toFixed(2)} is used up – it starts again tomorrow. You can change it in Settings.`);
+}
+
+async function getUsage() {
+  const today = viennaDate();
+  const rows = await spent(today.slice(0, 8) + "01");
+  const round = (n: number) => Math.round(n * 10000) / 10000;
+  const byKind: Record<string, { calls: number; usd: number }> = {};
+  rows.forEach((r) => { const k = byKind[r.kind] ??= { calls: 0, usd: 0 }; k.calls++; k.usd = round(k.usd + Number(r.cost_usd)); });
+  const total = (xs: typeof rows) => round(xs.reduce((n, r) => n + Number(r.cost_usd), 0));
+  return { today: total(rows.filter((r) => r.day === today)), month: total(rows), limit: await dailyLimit(), by_kind: byKind, ai: !!anthropic };
+}
+
+async function setUsageLimit(b: { daily_usd?: unknown }) {
+  const v = Number(b.daily_usd);
+  if (!isFinite(v) || v < 0 || v > 100) throw new Error("Please enter an amount between 0 and 100.");
+  const row = await tasteRow();
+  const prefs = { ...row.prefs, limits: { daily_usd: Math.round(v * 100) / 100 } };
+  const { error } = await db.from("taste").upsert({ id: "main", prefs, updated_at: new Date().toISOString() });
+  if (error) throw error;
+  return await getUsage();
+}
 const BUCKET = "covers";
 const CHEF_LOCATION = Deno.env.get("CHEF_LOCATION") ?? "Wien (Österreich)";
 
@@ -102,7 +161,8 @@ Deno.serve(async (req) => {
     if (req.method === "POST" && path === "/taste/creator") return json(await setCreatorPref(body));
     if (req.method === "GET" && path === "/events") return json(await getEvents());
     if (req.method === "POST" && path === "/events/find") return json(await findEvents(body));
-    if (req.method === "POST" && path === "/events/weekly") return json(await startWeekly(true));
+    if (req.method === "GET" && path === "/usage") return json(await getUsage());
+    if (req.method === "PATCH" && path === "/usage") return json(await setUsageLimit(body));
     if (req.method === "POST" && path === "/events/save") return json(await saveEvent(body), 201);
     if (req.method === "PATCH" && path === "/events/prefs") return json(await setEventPrefs(body));
     if (parts[0] === "interests") {
@@ -574,7 +634,7 @@ const RULES = `Regeln:
 - Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false.
 - Wähle für folder den passendsten Ordner aus der Liste (den genauesten Unterordner) und schreib den Pfad exakt wie in der Liste. Passt keiner, leer lassen.
 - Bei Rezepten füllst du "chef" als persönlicher Küchenchef des Paares: ein Restaurantkoch, dessen Ideen in einer normalen Haushaltsküche machbar bleiben. Standards: raffiniert, nichts Langweiliges; lokale und saisonale Produkte, gern etwas premium; möglichst viel vorbereitbar. Zuhause kocht das Paar in ${CHEF_LOCATION}, es ist aber oft auf Reisen: nenne regionale Produkte von dort, außer der Beitrag oder die Notiz nennt einen anderen Ort – dann passend zu diesem. Sag ehrlich, wenn etwas zu aufwendig, nicht saisonal oder riskant ist, immer mit Alternative. Das Originalrezept bleibt unverändert, Ideen kommen nur in "chef".
-- Ohne Rezept: recipe und chef sind null.
+- Ohne Rezept: recipe und chef sind null, und du hältst dich kurz: summary höchstens 2 Sätze, tips nur das Wichtigste (höchstens 5 kurze Punkte), höchstens 6 tags. Bei Rezepten dagegen vollständig und gründlich.
 - Kündigt der Beitrag eine Veranstaltung an (Party, Club, Konzert, Live-Musik, Food-Pop-up, Markt, Festival, Ausstellung …), ist content_type "event" und du füllst "event": name; kind (club|party|concert|live_music|food|market|festival|culture|other); starts und ends als Ortszeit im Format JJJJ-MM-TTTHH:MM, ohne Uhrzeit nur JJJJ-MM-TT – das Jahr leitest du vom heutigen Datum ab (nächstes Vorkommen); date_text so wie im Beitrag; venue, address, city; price; url (Tickets oder Infos, nur wenn genannt); recurring (z. B. „jeden Samstag“); summary (ein Satz). Nennt der Beitrag mehrere Termine, nimm den nächsten und liste die anderen unter tips. Ordner: Events, falls vorhanden. Sonst ist event null.`;
 
 function postText(item: Item, folders: Folder[], maxCaption: number) {
@@ -712,6 +772,7 @@ const Extraction = z.object({
 async function analyseWithClaudeApi(id: string) {
   if (!anthropic) return;
   try {
+    await checkBudget();
     await db.from("items").update({ status: "processing" }).eq("id", id);
     const { data: item } = await db.from("items").select("*").eq("id", id).single();
     const folders = await allFolders();
@@ -722,6 +783,7 @@ async function analyseWithClaudeApi(id: string) {
       output_config: { effort: "medium", format: zodOutputFormat(Extraction) },
       messages: [{ role: "user", content: `Heute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` }],
     });
+    await track("analyse", response);
     if (response.stop_reason === "refusal") throw new Error("The AI declined to process this post.");
     if (response.stop_reason === "max_tokens") throw new Error("The post was too long to process.");
     if (!response.parsed_output) throw new Error("Could not read the AI's answer.");
@@ -770,6 +832,7 @@ async function ask(b: { question?: string; item_id?: string }) {
   const sources = [...(focus ? [focus] : []), ...hits].slice(0, 8);
   const context = sources.map((i, n) => `[${n + 1}] ${condensed(i, folders, i === focus ? 4000 : 1200)}`).join("\n\n");
   const taste = tasteSummary(await getTaste().catch(() => null));
+  await checkBudget();
   try {
     const response = await anthropic.messages.create({
       model: MODEL,
@@ -781,6 +844,7 @@ async function ask(b: { question?: string; item_id?: string }) {
         content: `Heute ist der ${today()}.\n${focus ? `Die Frage bezieht sich auf Eintrag [1].\n` : ""}\nEinträge aus der Library:\n${context || "(Die Library ist noch leer.)"}\n\nOrdner der Library:\n${folderList(folders)}\n${taste ? `\nWas die beiden mögen (aus ihrem Instagram-Verlauf; nutze es für Empfehlungen und neue Inspiration, nenne passende Creator mit @):\n${taste}\n` : ""}\nFrage: ${question}`,
       }],
     });
+    await track("ask", response);
     if (response.stop_reason === "refusal") throw new Error("The assistant declined to answer this question.");
     const answer = response.content.flatMap((blk) => (blk.type === "text" ? [blk.text] : [])).join("\n").trim();
     if (!answer) throw new Error("The assistant gave no answer – please try again.");
@@ -819,6 +883,7 @@ async function filterTiles(b: { query?: string; interests?: string; tiles?: { co
     return favNames.some((u) => new RegExp(`(^|[^\\w.])@?${u.replace(/\./g, "\\.")}(?![\\w]|\\.[\\w])`).test(low));
   }).map((t) => t.code);
   if (!anthropic) return { keep: tiles.map((t) => t.code), saved, fav, filtered: false };
+  try { await checkBudget(); } catch { return { keep: tiles.map((t) => t.code), saved, fav, filtered: false, limit: true }; }
   const query = str(b.query, 200);
   const learned = taste?.topics.length ? taste.topics.slice(0, 12).map((t) => t.name).join(", ") : "";
   const interests = [str(b.interests, 600), learned].filter(Boolean).join("; ") || "Kochen und Rezepte, Reisen, praktische AI-Tipps, Interior, Sport";
@@ -833,6 +898,7 @@ async function filterTiles(b: { query?: string; interests?: string; tiles?: { co
         content: `${query ? `Gesucht wird: ${query}\n` : `Keine Suche, Interessen: ${interests}\n`}Gib in "keep" die Codes der Beiträge zurück, die passen.\n\n${tiles.map((t) => `${t.code}: ${t.text || "(kein Text)"}`).join("\n")}`,
       }],
     });
+    await track("filter", response);
     if (response.stop_reason === "refusal" || !response.parsed_output) return { keep: tiles.map((t) => t.code), saved, fav, filtered: false };
     const valid = new Set(tiles.map((t) => t.code));
     const keep = new Set(response.parsed_output.keep.filter((c) => valid.has(c)));
@@ -849,7 +915,7 @@ async function filterTiles(b: { query?: string; interests?: string; tiles?: { co
 // ---------------------------------------------------------------------------
 type Signal = { u: string; saved: number; liked: number; commented: number; searched: number; following: number; last: number | null; cols: Record<string, number> };
 type EventPrefs = { city?: string; likes?: string; sources?: string[]; hashtags?: string[] };
-type TasteRow = { creators: Signal[]; topics: string[]; searches: string[]; prefs: { pinned?: string[]; hidden?: string[]; events?: EventPrefs }; imported_at: string | null };
+type TasteRow = { creators: Signal[]; topics: string[]; searches: string[]; prefs: { pinned?: string[]; hidden?: string[]; events?: EventPrefs; limits?: { daily_usd?: number } }; imported_at: string | null };
 const USER_RE = /^[a-z0-9._]{1,30}$/;
 const num = (v: unknown, max = 100000) => (typeof v === "number" && isFinite(v) && v > 0 ? Math.min(Math.round(v), max) : 0);
 
@@ -1009,7 +1075,6 @@ function weekendRange(today = viennaDate()) {
   const toFri = 5 - wd;
   return { from: addDays(today, toFri), to: addDays(today, toFri + 2) };
 }
-const lastThursday = (today: string) => addDays(today, -((weekday(today) - 4 + 7) % 7));
 
 function eventPrefsOut(p?: EventPrefs) {
   return { city: p?.city || "Wien", likes: p?.likes ?? "", sources: p?.sources ?? [], hashtags: p?.hashtags ?? [] };
@@ -1061,8 +1126,9 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
   for (let round = 0; round < 4; round++) {
     const r = await anthropic.messages.create({
       model: MODEL, max_tokens: 8000, system: SCOUT_SYSTEM, messages,
-      tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 6 }],
+      tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 3 }],
     });
+    await track("events", r);
     for (const b of r.content) {
       if (b.type !== "text") continue;
       text += b.text;
@@ -1079,6 +1145,7 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
     system: "Übertrage die gefundenen Veranstaltungen in die Liste. Nur was im Text steht, nichts ergänzen. starts/ends als JJJJ-MM-TTTHH:MM Ortszeit (ohne Uhrzeit JJJJ-MM-TT). url: Link zur Quelle oder zu den Tickets des Termins. summary: ein Satz auf Deutsch, warum es passt.",
     messages: [{ role: "user", content: `Zeitraum ${o.from} bis ${o.to}, Stadt ${o.city}.\n\n${text.slice(0, 30000)}\n\nQuellen:\n${[...sources].slice(0, 40).join("\n")}` }],
   });
+  await track("events", parsed);
   const list = (parsed.parsed_output?.events ?? []).map((e) => normEvent(e)).filter((e): e is NonNullable<EventData> => !!e && !!e.name);
   return list.filter((e) => !e.starts || (e.starts.slice(0, 10) >= o.from && e.starts.slice(0, 10) <= o.to)).slice(0, 20);
 }
@@ -1093,6 +1160,13 @@ async function findEvents(b: Item) {
   if (to > addDays(from, 31)) to = addDays(from, 31);
   const city = str(b.city, 80) ?? prefs.city;
   const query = str(b.q, 300) ?? "die interessantesten Veranstaltungen";
+  // The same search (city, words and days) within a day is answered from the last result – no new web search.
+  const { data: recent } = await db.from("event_finds").select("*").eq("kind", "search").eq("status", "ready")
+    .eq("date_from", from).eq("date_to", to).gte("created_at", new Date(Date.now() - 24 * 3600_000).toISOString())
+    .order("created_at", { ascending: false }).limit(10);
+  const same = (recent ?? []).find((f) => String(f.city ?? "").toLowerCase() === city.toLowerCase() && String(f.query ?? "").toLowerCase() === query.toLowerCase());
+  if (same) return same;
+  await checkBudget();
   const { data: row, error } = await db.from("event_finds").insert({ kind: "search", query, city, date_from: from, date_to: to }).select().single();
   if (error) throw error;
   return await fillFind(row.id, { query, city, from, to, likes: prefs.likes });
@@ -1110,35 +1184,12 @@ async function fillFind(id: string, o: { query: string; city: string; from: stri
   }
 }
 
-/** The weekend preview: on Thursday (or the first time the app is opened after it) the assistant looks for the weekend. */
-async function startWeekly(force = false) {
-  if (!anthropic) throw new Error("The weekend preview needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
-  const { data: last } = await db.from("event_finds").select("*").eq("kind", "weekly").order("created_at", { ascending: false }).limit(1);
-  const prev = last?.[0];
-  if (prev && prev.status === "working" && Date.now() - Date.parse(prev.created_at) < 5 * 60_000) return prev; // already on it
-  if (!force && prev && viennaDate(new Date(prev.created_at)) >= lastThursday(viennaDate())) return prev;
-  const row = await tasteRow();
-  const prefs = eventPrefsOut(row.prefs.events);
-  const { from, to } = weekendRange();
-  const taste = tasteSummary(await getTaste().catch(() => null)).slice(0, 1500);
-  const query = `Das Beste fürs Wochenende: ${prefs.likes || "Food-Pop-ups, gute Konzerte und Live-Musik, Partys und Clubs, besondere Märkte"}. Gemischt, mit ein paar Geheimtipps.`;
-  const { data: created, error } = await db.from("event_finds").insert({ kind: "weekly", query, city: prefs.city, date_from: from, date_to: to }).select().single();
-  if (error) throw error;
-  runInBackground(fillFind(created.id, { query, city: prefs.city, from, to, likes: prefs.likes, taste }));
-  return created;
-}
-
 async function getEvents() {
   const today = viennaDate();
   const [row, { data: finds }] = await Promise.all([
     tasteRow(), db.from("event_finds").select("*").order("created_at", { ascending: false }).limit(12),
   ]);
-  let list = finds ?? [];
-  const wd = weekday(today);
-  if (anthropic && [4, 5, 6, 0].includes(wd)) {
-    const weekly = await startWeekly(false).catch(() => null);
-    if (weekly && !list.some((f) => f.id === weekly.id)) list = [weekly, ...list];
-  }
+  const list = (finds ?? []).filter((f) => f.kind !== "weekly"); // the weekend preview was retired
   // Old searches that are over are not interesting any more.
   const old = list.filter((f) => f.date_to && f.date_to < addDays(today, -14)).map((f) => f.id);
   if (old.length) await db.from("event_finds").delete().in("id", old);
@@ -1212,6 +1263,7 @@ function cleanPlan(p: Partial<Plan>, old?: Plan): Plan {
 
 async function planInterest(goal: string, folders: Folder[], old?: { name: string; plan: Plan }) {
   const taste = tasteSummary(await getTaste().catch(() => null));
+  await checkBudget();
   const response = await anthropic!.messages.parse({
     model: MODEL,
     max_tokens: 4000,
@@ -1223,6 +1275,7 @@ async function planInterest(goal: string, folders: Folder[], old?: { name: strin
         (old ? `Interesse: ${old.name}. Gib NEUE Ideen, die nicht schon hier stehen (Einstiegstipps dürfen tiefer gehen):\n${JSON.stringify(old.plan)}\n\nWunsch: ${goal}` : `Wunsch: ${goal}`),
     }],
   });
+  await track("interest", response);
   if (response.stop_reason === "refusal" || !response.parsed_output) throw new Error("The AI couldn’t plan this interest – try wording it differently.");
   return response.parsed_output;
 }

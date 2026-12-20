@@ -97,6 +97,19 @@ create table if not exists public.event_finds (
 );
 create index if not exists event_finds_created_idx on public.event_finds(created_at desc);
 
+-- What the AI costs: one row per call (estimated from the tokens), for the monthly overview and the daily limit.
+create table if not exists public.usage_log (
+  id            bigint generated always as identity primary key,
+  day           date not null,                      -- Vienna date
+  kind          text not null,                      -- analyse | ask | filter | events | interest
+  input_tokens  integer not null default 0,
+  output_tokens integer not null default 0,
+  searches      integer not null default 0,
+  cost_usd      numeric(10, 6) not null default 0,
+  created_at    timestamptz not null default now()
+);
+create index if not exists usage_log_day_idx on public.usage_log(day);
+
 -- Lock the tables: only the server function (service role) may read or write.
 alter table public.folders enable row level security;
 alter table public.items   enable row level security;
@@ -104,6 +117,7 @@ alter table public.asks    enable row level security;
 alter table public.taste   enable row level security;
 alter table public.interests enable row level security;
 alter table public.event_finds enable row level security;
+alter table public.usage_log enable row level security;
 
 -- Public bucket for cover images (file names are random and unguessable).
 insert into storage.buckets (id, name, public)

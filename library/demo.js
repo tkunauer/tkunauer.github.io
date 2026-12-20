@@ -156,7 +156,7 @@
   }
   function demoWeekly() {
     const [a, b] = weekendDays();
-    return { id: uid(), kind: 'weekly', query: 'Wochenende', city: 'Wien', date_from: dayPlus(a), date_to: dayPlus(b), status: 'ready', error: null, created_at: new Date().toISOString(), events: poolEvents(a, [], 6) };
+    return { id: uid(), kind: 'search', query: 'Food, Musik und Märkte am Wochenende', city: 'Wien', date_from: dayPlus(a), date_to: dayPlus(b), status: 'ready', error: null, created_at: new Date().toISOString(), events: poolEvents(a, [], 6) };
   }
 
   let db = null;
@@ -238,7 +238,6 @@
     const ai = true;
     if (method === 'GET' && path === '/events') {
       const t = new Date(); const today = dayStr(t);
-      if (!db.finds.some((f) => f.kind === 'weekly' && f.date_to >= today)) db.finds.unshift(demoWeekly());
       save(); return clone({ prefs: eventPrefs(), finds: db.finds, today, ai });
     }
     if (method === 'POST' && path === '/events/find') {
@@ -249,7 +248,6 @@
       const f = { id: uid(), kind: 'search', query: body.q, city: body.city || 'Wien', date_from: body.from, date_to: body.to, status: 'ready', error: null, created_at: new Date().toISOString(), events: poolEvents(Math.max(0, from), kinds, 5) };
       db.finds.unshift(f); save(); return clone(f);
     }
-    if (method === 'POST' && path === '/events/weekly') { await wait(1200); const f = demoWeekly(); db.finds.unshift(f); save(); return clone(f); }
     if (method === 'POST' && path === '/events/save') {
       const e = body.event || {};
       const folder = db.folders.find((f) => !f.parent_id && f.name === 'Events');

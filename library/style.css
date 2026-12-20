@@ -465,3 +465,12 @@ a.link-btn { text-decoration: none; }
   body:not(.nav-hidden) .subnav.deeper { display: none; }
 }
 @media (min-width: 1000px) and (max-width: 1299px) { :root { --page: 920px; } }
+
+/* AI costs in Settings */
+.usage { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px; }
+.usage > div { background: var(--surface-2); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; }
+.usage strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+.usage span { font-size: 13px; color: var(--muted); }
+.usage-list { list-style: none; margin: 8px 0 0; padding: 0; font-size: 14px; }
+.usage-list li { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.usage-list li span:last-child { font-variant-numeric: tabular-nums; color: var(--muted); }

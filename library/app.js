@@ -433,13 +433,11 @@
     const today = todayStr();
     const soon = eventItems().filter((i) => i.event.starts && ['today', 'tomorrow', 'weekend', 'week'].includes(bucketOf(i.event, today)))
       .sort((a, b) => a.event.starts.localeCompare(b.event.starts)).slice(0, 5);
-    const weekly = eventsData && (eventsData.finds || []).find((f) => f.kind === 'weekly' && f.status === 'ready' && f.date_to >= today && (f.events || []).length);
     const href = eventsHref();
     return h('section', { class: 'ev-block', 'aria-label': 'Events' },
       h('div', { class: 'ev-block-head' },
         h('a', { class: 'ev-block-title', href }, line('events'), h('span', { text: 'Coming up' })),
         h('a', { class: 'link-btn', href, text: 'All events ›' })),
-      weekly ? h('a', { class: 'weekly-teaser', href }, line('star'), h('span', { text: 'Weekend preview: ' + weekly.events.length + ' tips for ' + shortDate(weekly.date_from) + (weekly.date_to !== weekly.date_from ? ' – ' + shortDate(weekly.date_to) : '') }), line('chevron', 'go')) : null,
       soon.length ? h('div', { class: 'ev-list' }, soon.map(savedEventRow))
         : h('div', { class: 'ev-none' }, h('span', { text: 'Nothing planned for the next days.' }), h('a', { class: 'btn small', href }, 'What’s on?')));
   }
@@ -555,7 +553,7 @@
   }
 
   /* ================================================================ *
-   * Events: what's on – saved events by date, a live search and the weekend preview
+   * Events: what's on – saved events by date and a live search when you ask for one
    * ================================================================ */
   const KIND = { club: ['club', 'Club'], party: ['party', 'Party'], concert: ['mic', 'Concert'], live_music: ['live', 'Live music'], food: ['food', 'Food pop-up'],
     market: ['market', 'Market'], festival: ['festival', 'Festival'], culture: ['culture', 'Culture'], other: ['pin', 'Event'] };
@@ -736,7 +734,7 @@
           city: city.value.trim(), likes: likes.value.trim(),
           sources: sources.value.split(/[\s,]+/).filter(Boolean), hashtags: tags.value.split(/[\s,]+/).filter(Boolean),
         });
-        eventsData = Object.assign(eventsData || { finds: [] }, { prefs: p }); saveCache(); toast('Saved – used for searches and the weekend preview');
+        eventsData = Object.assign(eventsData || { finds: [] }, { prefs: p }); saveCache(); toast('Saved – used for your event searches');
         render();
       } catch (err) { toast(err.message); save.disabled = false; }
     } },
@@ -757,11 +755,6 @@
     const finds = (eventsData && eventsData.finds) || [];
     const lastSearch = finds.find((f) => f.kind === 'search' && f.date_to >= today);
     if (lastSearch) list.append(findCard(lastSearch, 'Found: ' + shortDate(lastSearch.date_from) + (lastSearch.date_to !== lastSearch.date_from ? ' – ' + shortDate(lastSearch.date_to) : '') + (lastSearch.city ? ' · ' + lastSearch.city : '')));
-    const weekly = finds.find((f) => f.kind === 'weekly' && f.date_to >= today);
-    if (weekly) list.append(findCard(weekly, 'Weekend preview · ' + shortDate(weekly.date_from) + (weekly.date_to !== weekly.date_from ? ' – ' + shortDate(weekly.date_to) : ''), async () => {
-      try { const f = await api('POST', '/events/weekly'); eventsData.finds = [f, ...finds.filter((x) => x.id !== f.id)]; saveCache(); rerender(); } catch (e) { toast(e.message); }
-    }));
-    else if (eventsData && eventsData.ai) list.append(h('p', { class: 'hint', text: 'Every Thursday the assistant puts together a weekend preview for you here.' }));
 
     // Saved events, by date
     let saved = eventItems();
@@ -1385,12 +1378,41 @@
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn secondary', text: 'Copy connector link', onclick: async () => {
           try { await navigator.clipboard.writeText(apiBase() + '/mcp/' + encodeURIComponent(config.code)); toast('Copied'); } catch (e) { toast('Select the text and copy it'); }
         } }))),
+      usagePanel(),
       importPanel(false),
       h('details', { class: 'panel' }, h('summary', { text: 'Change connection' }), setupForm(() => s.close())),
       h('button', { class: 'btn danger block', style: 'margin-top:16px', text: 'Disconnect this device', onclick: () => {
         if (!confirm('Disconnect this device? Your library stays saved online.')) return;
         localStorage.removeItem(CFG_KEY); localStorage.removeItem(CACHE_KEY); config = null; folders = []; items = []; closeSheets(); render();
       } })));
+  }
+
+  // What the AI cost this month (estimated from the tokens) and the daily limit.
+  const KIND_LABEL = { analyse: 'Posts analysed', ask: 'Questions', filter: 'Instagram Focus filter', events: 'Event searches', interest: 'Interests' };
+  function usagePanel() {
+    const body = h('div', null, h('p', { class: 'hint', style: 'margin-top:0', text: 'Loading…' }));
+    const usd = (n) => '$' + (n < 0.1 ? n.toFixed(3) : n.toFixed(2));
+    const show = (u) => {
+      body.textContent = '';
+      if (!u.ai) { body.append(h('p', { class: 'hint', style: 'margin-top:0', text: 'No Claude API key on the server yet, so nothing is spent.' })); return; }
+      body.append(h('div', { class: 'usage' },
+        h('div', null, h('strong', { text: usd(u.month) }), h('span', { text: 'this month' })),
+        h('div', null, h('strong', { text: usd(u.today) }), h('span', { text: 'today' + (u.limit ? ' of ' + usd(u.limit) : '') }))));
+      const kinds = Object.entries(u.by_kind || {}).sort((a, b) => b[1].usd - a[1].usd);
+      if (kinds.length) body.append(h('ul', { class: 'usage-list' }, kinds.map(([k, v]) =>
+        h('li', null, h('span', { text: (KIND_LABEL[k] || k) + ' · ' + v.calls + '×' }), h('span', { text: usd(v.usd) })))));
+      const limit = h('input', { class: 'input', type: 'number', min: '0', max: '100', step: '0.1', inputmode: 'decimal', value: String(u.limit), 'aria-label': 'Daily limit in dollars' });
+      const save = h('button', { class: 'btn secondary', type: 'submit', text: 'Save' });
+      body.append(h('form', { onsubmit: async (e) => {
+        e.preventDefault(); save.disabled = true;
+        try { show(await api('PATCH', '/usage', { daily_usd: Number(limit.value) })); toast('Daily limit saved'); } catch (err) { toast(err.message); save.disabled = false; }
+      } },
+        h('label', { class: 'field', text: 'Daily limit in $ (0 = no limit)' }),
+        h('div', { class: 'row', style: 'flex-wrap:nowrap' }, limit, save),
+        h('p', { class: 'hint', text: 'When today’s costs reach the limit, the AI pauses until tomorrow. Instagram Focus then simply shows all results. Amounts are estimates from the tokens used – the exact bill is on platform.claude.com.' })));
+    };
+    api('GET', '/usage').then(show).catch((e) => { body.textContent = ''; body.append(h('p', { class: 'hint', style: 'margin-top:0', text: /not found|404/i.test(e.message) ? 'Update the server code to see the costs here.' : e.message })); });
+    return h('div', { class: 'panel' }, h('h3', { text: 'AI costs' }), body);
   }
 
   /* ---------- In-app assistant ---------- */
