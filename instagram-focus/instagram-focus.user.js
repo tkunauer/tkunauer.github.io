@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.16.1
+// @version      2.17.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -21,7 +21,7 @@
   // Read our link parts at once: Instagram's own start-up code can rewrite the address before Focus is ready.
   const BOOT_HASH = location.hash;
   const bootHash = () => (/igf-/.test(location.hash) ? location.hash : BOOT_HASH);
-  const VERSION = '2.16.1'; // keep in sync with @version above
+  const VERSION = '2.17.0'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -566,7 +566,7 @@
    * Their newest posts are loaded here, in your own browser, gently: one account after the other,
    * at most 15 per topic, and kept for 6 hours.
    * ------------------------------------------------------------------ */
-  const FEED_KEY = 'igf.feedOpen', CITY_KEY = 'igf.feedCity', POSTS_PREFIX = 'igf.p.', PAUSE_KEY = 'igf.feedPause';
+  const FEED_KEY = 'igf.feedOpen', CITY_KEY = 'igf.feedCity', POSTS_PREFIX = 'igf.p.', PAUSE_KEY = 'igf.feedPause2';
   const FEED_TTL = 6 * 3600 * 1000, FEED_MAX = 15, FEED_DAYS = 21;
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* full or blocked */ } };
@@ -620,18 +620,62 @@
       pinned: Array.isArray(n.pinned_for_users) && n.pinned_for_users.length > 0,
     })).filter((x) => x.code);
   }
+  // The newer answer shape (the one Instagram's own profile grid uses).
+  function postsFromItems(json, u) {
+    const items = json && Array.isArray(json.items) ? json.items : null;
+    if (!items) return null;
+    const pic = (m) => { const c = m && m.image_versions2 && m.image_versions2.candidates; return (c && c.length && (c[Math.min(1, c.length - 1)].url || c[0].url)) || ''; };
+    return items.map((n) => ({
+      u, code: n.code, at: (n.taken_at || 0) * 1000, video: n.media_type === 2, reel: n.product_type === 'clips',
+      img: pic(n) || pic((n.carousel_media || [])[0]), text: (n.caption && n.caption.text) || '',
+      pinned: Array.isArray(n.timeline_pinned_user_ids) && n.timeline_pinned_user_ids.length > 0,
+    })).filter((x) => x.code);
+  }
+  // Ask the way Instagram's own page does: the app ID that fits this browser (phone and desktop differ), plus its session headers.
+  let igAppId = '';
+  function appId() {
+    if (igAppId) return igAppId;
+    try {
+      for (const sc of document.querySelectorAll('script:not([src])')) {
+        const m = sc.textContent.match(/"(?:APP_ID|appId|X-IG-App-ID|app_id)"\s*:\s*"(\d{12,18})"/);
+        if (m) return (igAppId = m[1]);
+      }
+    } catch (e) { /* ignore */ }
+    return /iPhone|iPad|Android|Mobile/i.test(navigator.userAgent) ? '1217981644879628' : '936619743392459';
+  }
+  function igHeaders(id) {
+    const h = { 'X-IG-App-ID': id, 'X-Requested-With': 'XMLHttpRequest', 'X-ASBD-ID': '129477' };
+    const csrf = (document.cookie.match(/(?:^|; )csrftoken=([^;]+)/) || [])[1];
+    if (csrf) h['X-CSRFToken'] = csrf;
+    try { h['X-IG-WWW-Claim'] = sessionStorage.getItem('www-claim-v2') || '0'; } catch (e) { /* ignore */ }
+    return h;
+  }
+  async function askIG(url, id) {
+    const res = await fetch(url, { credentials: 'include', headers: igHeaders(id) });
+    let body = null; try { body = await res.json(); } catch (e) { /* not JSON */ }
+    return { status: res.status, body, msg: (body && (body.message || body.status)) || '' };
+  }
   async function fetchPosts(u) {
     const cached = lsGet(POSTS_PREFIX + u, null);
     if (cached && Date.now() - cached.at < FEED_TTL) return { posts: cached.posts, cached: true };
-    const res = await fetch('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(u), {
-      credentials: 'include', headers: { 'X-IG-App-ID': '936619743392459', 'X-Requested-With': 'XMLHttpRequest' },
-    });
-    if (res.status === 429 || res.status === 401 || res.status === 403) { const e = new Error('slow down'); e.stop = true; throw e; }
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const posts = postsFrom(await res.json(), u);
-    if (!posts) throw new Error('no data');
-    lsSet(POSTS_PREFIX + u, { at: Date.now(), posts });
-    return { posts, cached: false };
+    const ids = [...new Set([appId(), '1217981644879628', '936619743392459'])];
+    const tries = [
+      (id) => askIG('/api/v1/feed/user/' + encodeURIComponent(u) + '/username/?count=12', id).then((r) => ({ ...r, posts: postsFromItems(r.body, u) })),
+      (id) => askIG('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(u), id).then((r) => ({ ...r, posts: postsFrom(r.body, u) })),
+    ];
+    let last = null;
+    for (const id of ids.slice(0, 2)) {
+      for (const t of tries) {
+        const r = await t(id);
+        if (r.status === 429 || /wait a few minutes|rate limit/i.test(r.msg)) { const e = new Error('Instagram asked to slow down'); e.stop = true; throw e; }
+        if (r.status === 200 && r.posts) { igAppId = id; lsSet(POSTS_PREFIX + u, { at: Date.now(), posts: r.posts }); return { posts: r.posts, cached: false }; }
+        if (!last || last.status === 404 || r.status !== 404) last = r; // keep the most telling answer
+      }
+    }
+    if (last && last.status === 404) throw new Error('account not found (renamed or private?)');
+    const e = new Error('HTTP ' + (last ? last.status : '?') + (last && last.msg ? ' – ' + String(last.msg).slice(0, 60) : ''));
+    if (last && (last.status === 401 || /login/i.test(last.msg))) e.login = true;
+    throw e;
   }
   function ago(ms) {
     const h = Math.max(1, Math.round((Date.now() - ms) / 3600000));
@@ -698,16 +742,20 @@
     const draw = () => {
       list.textContent = '';
       all.filter((x) => x.at >= since).sort((a, b) => b.at - a.at).forEach((x) => list.appendChild(postCard(x, topic === ALL ? who.get(x.u) : null)));
-      if (!list.firstChild && done) list.appendChild(el('p', { class: 'igf-muted', text: 'Nothing new in the last ' + FEED_DAYS + ' days.' }));
+      if (!list.firstChild && done) list.appendChild(el('p', { class: 'igf-muted', text: missing.length >= users.length
+        ? 'Instagram didn’t give Focus any posts this time – see why below.' : 'Nothing new in the last ' + FEED_DAYS + ' days.' }));
     };
     let done = false;
     const run = ++feedRun;
     const missing = [];
+    const reasons = new Map();
+    let stopAll = false;
     (async () => {
       const pausedUntil = lsGet(PAUSE_KEY, 0);
       for (let i = 0; i < users.length; i++) {
         if (run !== feedRun || r.dataset.screen !== 'feed') return;
         const u = users[i];
+        if (stopAll) { const c = lsGet(POSTS_PREFIX + u, null); if (c) all.push(...c.posts); else missing.push(u); continue; }
         status.textContent = 'Loading ' + (i + 1) + ' of ' + users.length + ' accounts…';
         const cached = lsGet(POSTS_PREFIX + u, null);
         if (Date.now() < pausedUntil && !(cached && Date.now() - cached.at < FEED_TTL)) { if (cached) all.push(...cached.posts); else missing.push(u); continue; }
@@ -718,14 +766,18 @@
           if (!got.cached) await new Promise((ok) => setTimeout(ok, 900 + Math.random() * 700)); // gently, like a person tapping through
         } catch (e) {
           if (cached) all.push(...cached.posts); else missing.push(u);
-          if (e.stop) { lsSet(PAUSE_KEY, Date.now() + 3600 * 1000); status.textContent = 'Instagram asked to slow down – showing what was loaded. Try again in an hour.'; }
+          reasons.set(e.message, (reasons.get(e.message) || 0) + 1);
+          if (e.stop) { lsSet(PAUSE_KEY, Date.now() + 3600 * 1000); status.textContent = 'Instagram asked to slow down – showing what was loaded. Try again in an hour.'; stopAll = true; continue; }
+          if (e.login) { status.textContent = 'Instagram wants you to log in again – open your profile once, then come back.'; stopAll = true; continue; }
+          await new Promise((ok) => setTimeout(ok, 900 + Math.random() * 700));
         }
       }
       done = true;
       draw();
-      if (!/slow down/.test(status.textContent)) status.textContent = users.length + ' accounts · newest first · last ' + FEED_DAYS + ' days' + (t.users.length > users.length ? ' · ' + (t.users.length - users.length) + ' more next time' : '');
+      if (!/slow down|log in/.test(status.textContent)) status.textContent = users.length + ' accounts · newest first · last ' + FEED_DAYS + ' days' + (t.users.length > users.length ? ' · ' + (t.users.length - users.length) + ' more next time' : '');
       if (missing.length) {
         failed.appendChild(el('p', { class: 'igf-label', text: 'Not loaded – open them yourself' }));
+        if (reasons.size) failed.appendChild(el('p', { class: 'igf-muted', text: 'Why: ' + [...reasons].map(([m, n]) => m + (n > 1 ? ' (' + n + '×)' : '')).join(' · ') + ' · Focus ' + VERSION }));
         failed.appendChild(el('div', { class: 'igf-chips' }, missing.map((u) => el('a', { class: 'igf-chip', href: '/' + u + '/', text: '@' + u }))));
       }
     })();
