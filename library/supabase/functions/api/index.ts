@@ -237,7 +237,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
     return json({ error: "Not found" }, 404);
   } catch (e) {
     console.error(e);
-    return json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    return json({ error: e instanceof Error ? e.message : (e as { message?: string })?.message ?? String(e) }, 400);
   }
 }
 

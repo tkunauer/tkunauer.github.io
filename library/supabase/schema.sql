@@ -119,6 +119,11 @@ alter table public.interests enable row level security;
 alter table public.event_finds enable row level security;
 alter table public.usage_log enable row level security;
 
+-- Newer Supabase projects no longer grant table access automatically: let the server function in.
+grant usage on schema public to service_role;
+grant select, insert, update, delete on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
 -- Public bucket for cover images (file names are random and unguessable).
 insert into storage.buckets (id, name, public)
 values ('covers', 'covers', true)
