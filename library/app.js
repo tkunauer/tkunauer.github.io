@@ -1845,7 +1845,8 @@
   }
   // Posts can only be loaded inside Instagram (your login), so a feed opens in Instagram Focus – in Safari.
   function focusFeedHref(f) {
-    return igHref('https://www.instagram.com/#igf-feed=' + encodeURIComponent(f.topic) + (f.city ? '&igf-city=' + encodeURIComponent(f.city) : ''), true);
+    return igHref('https://www.instagram.com/#igf-feed=' + encodeURIComponent(f.topic) + (f.city ? '&igf-city=' + encodeURIComponent(f.city) : '')
+      + '&igf-users=' + encodeURIComponent((f.users || []).slice(0, 120).join(',')), true);
   }
   function feedTopicIcon(t) { const m = ICON_GUESS.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; }
   function renderFeeds(list) {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.16.0
+// @version      2.16.1
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,10 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.16.0'; // keep in sync with @version above
+  // Read our link parts at once: Instagram's own start-up code can rewrite the address before Focus is ready.
+  const BOOT_HASH = location.hash;
+  const bootHash = () => (/igf-/.test(location.hash) ? location.hash : BOOT_HASH);
+  const VERSION = '2.16.1'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -106,17 +109,24 @@
   }
   // One-tap connect from the Library app: instagram.com/#igf-setup=<setup code>. Removed from the address right away.
   function takeFeedFromHash() {
-    const m = location.hash.match(/igf-feed=([^&]+)/);
+    const hash = bootHash();
+    const m = hash.match(/igf-feed=([^&]+)/);
     if (!m) return;
-    const c = location.hash.match(/igf-city=([^&]+)/);
+    const c = hash.match(/igf-city=([^&]+)/);
+    const us = hash.match(/igf-users=([^&]+)/);
+    const topic = decodeURIComponent(m[1]);
+    const city = c ? decodeURIComponent(c[1]) : '';
     try {
-      sessionStorage.setItem('igf.feedOpen', decodeURIComponent(m[1]));
-      if (c) localStorage.setItem('igf.feedCity', JSON.stringify(decodeURIComponent(c[1])));
+      sessionStorage.setItem('igf.feedOpen', topic);
+      if (city) localStorage.setItem('igf.feedCity', JSON.stringify(city));
+      // The link carries its accounts too, so the feed opens even before Focus has the lists from the Library.
+      const users = us ? decodeURIComponent(us[1]).split(',').map((u) => u.trim().replace(/^@/, '').toLowerCase()).filter((u) => /^[a-z0-9._]{1,30}$/.test(u)).slice(0, 120) : [];
+      if (users.length) sessionStorage.setItem('igf.feedLinked', JSON.stringify({ topic, city: city || null, users }));
     } catch (e) { /* private mode */ }
-    history.replaceState(null, '', location.pathname + location.search);
+    if (/igf-/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
   }
   async function takeSetupFromHash() {
-    const m = location.hash.match(/igf-setup=([^&]+)/);
+    const m = bootHash().match(/igf-setup=([^&]+)/);
     if (!m) return false;
     history.replaceState(null, '', location.pathname + location.search);
     try { await saveConn(decodeSetup(decodeURIComponent(m[1]))); toast('Connected to Our Library ✓'); return true; }
@@ -567,7 +577,11 @@
   }
   // Topics for the chosen city: lists without a city count everywhere.
   function feedTopics(city) {
-    const feeds = (tasteCache && tasteCache.feeds) || [];
+    const feeds = [...((tasteCache && tasteCache.feeds) || [])];
+    try {
+      const linked = JSON.parse(sessionStorage.getItem('igf.feedLinked') || 'null');
+      if (linked && linked.topic && Array.isArray(linked.users) && !feeds.some((f) => f.topic === linked.topic && (!f.city || !linked.city || cityKeyOf(f.city) === cityKeyOf(linked.city)))) feeds.push(linked);
+    } catch (e) { /* ignore */ }
     const byTopic = new Map();
     feeds.filter((f) => !f.city || cityKeyOf(f.city) === cityKeyOf(city)).forEach((f) => {
       const t = byTopic.get(f.topic) || { topic: f.topic, users: [] };
@@ -1260,6 +1274,13 @@
     takeFeedFromHash();
     update(true);
     setInterval(() => { if (classify(location.pathname).type === 'allow') { scanTiles(); renderSaveButton(); } }, 800);
+    // A feed link opened while Instagram is already loaded only changes the address part after '#'.
+    window.addEventListener('hashchange', () => {
+      if (!/igf-feed=/.test(location.hash)) return;
+      takeFeedFromHash(); feedRun++;
+      const r = document.getElementById('igf-root'); if (r) r.dataset.screen = '';
+      update(true);
+    });
     document.addEventListener('click', onVideoTap, true);
     window.addEventListener('click', onNavTap, true);
     setInterval(tick, 1000);
