@@ -1232,7 +1232,7 @@ async function setFeed(b: Item) {
   const topic = str(b.topic, 60);
   if (!topic) throw new Error("Give the feed a topic");
   const city = str(b.city, 80) ?? null;
-  const users = [...new Set(strs(b.users, 120).map((u) => u.toLowerCase().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//, "").replace(/\/.*$/, "")).filter((u) => USER_RE.test(u)))].slice(0, 60);
+  const users = [...new Set(strs(b.users, 200).map((u) => u.toLowerCase().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//, "").replace(/\/.*$/, "")).filter((u) => USER_RE.test(u)))].slice(0, 150);
   if (isEventsTopic(topic)) {
     // Events lists are the event sources of that city.
     const row = await tasteRow();

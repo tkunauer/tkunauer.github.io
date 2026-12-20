@@ -1886,6 +1886,23 @@
       h('a', { class: 'loose', href: '#/feeds' }, icon('back'), h('span', { text: 'All feeds' })),
       h('a', { class: 'feed-focus', href: focusFeedHref(f0), target: '_blank', rel: 'noopener', text: 'In Focus ↗' })));
     list.append(h('div', { class: 'section-title' }, h('span', null, line(feedTopicIcon(topic)), ' ' + topic + (city ? ' · ' + city : ''))));
+    // Change the list right here: ✕ on a post takes its account out, the field adds one.
+    const editUser = async (u, add) => {
+      const mine = ((taste && taste.feeds) || []).filter((f) => f.topic === topic && (!city ? !f.city : String(f.city || '').toLowerCase() === city.toLowerCase()));
+      let res = null;
+      if (add) { const f = mine[0] || { topic, city: city || null, users: [] }; if (f.users.includes(u)) return toast('@' + u + ' is already in this feed'); res = await api('PATCH', '/feeds', { topic, city: f.city, users: [...f.users, u] }); }
+      else for (const f of mine.filter((x) => x.users.includes(u))) res = await api('PATCH', '/feeds', { topic, city: f.city, users: f.users.filter((x) => x !== u) });
+      if (Array.isArray(res)) taste = { ...taste, feeds: res };
+      toast(add ? '@' + u + ' added' : '@' + u + ' removed');
+      render();
+    };
+    const addIn = h('input', { type: 'text', placeholder: '@account to add', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+    list.append(h('form', { class: 'feed-add', onsubmit: async (e) => {
+      e.preventDefault();
+      const u = addIn.value.trim().toLowerCase().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//, '').replace(/\/.*$/, '');
+      if (!/^[a-z0-9._]{1,30}$/.test(u)) return toast('That isn’t an Instagram name');
+      try { await editUser(u, true); } catch (err) { toast(err.message); }
+    } }, addIn, h('button', { type: 'submit', class: 'btn secondary', text: '＋ Add' })));
     const status = h('p', { class: 'hint', text: users.length ? 'Loading ' + users.length + ' accounts…' : 'No accounts in this feed yet.' });
     const posts = h('div', { class: 'feed-posts' });
     const miss = h('div');
@@ -1903,17 +1920,25 @@
         if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
         const ps = (res.posts || []).filter((x) => x.at >= since);
         posts.textContent = '';
-        ps.forEach((x) => posts.append(h('a', { class: 'feed-post', href: igHref(x.permalink), target: '_blank', rel: 'noopener' },
-          h('div', { class: 'feed-post-head' }, h('strong', { text: '@' + x.u }), h('span', { text: ago(x.at) + (x.video ? ' · video' : '') })),
-          x.img ? h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
-            : x.video ? h('video', { src: x.video + '#t=0.1', muted: true, playsinline: true, preload: 'metadata' }) : null,
-          x.text ? h('p', { text: x.text.length > 280 ? x.text.slice(0, 280) + '…' : x.text }) : null)));
+        ps.forEach((x) => posts.append(h('div', { class: 'feed-post' },
+          h('div', { class: 'feed-post-head' }, h('strong', { text: '@' + x.u }),
+            h('span', null, h('span', { text: ago(x.at) + (x.video ? ' · video' : '') }),
+              h('button', { type: 'button', class: 'feed-x', title: 'Remove @' + x.u + ' from this feed', 'aria-label': 'Remove @' + x.u + ' from this feed', text: '✕', onclick: async () => {
+                if (!confirm('Remove @' + x.u + ' from ' + topic + (city ? ' · ' + city : '') + '?')) return;
+                try { await editUser(x.u, false); } catch (err) { toast(err.message); }
+              } }))),
+          h('a', { class: 'feed-plink', href: igHref(x.permalink), target: '_blank', rel: 'noopener' },
+            x.img ? h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
+              : x.video ? h('video', { src: x.video + '#t=0.1', muted: true, playsinline: true, preload: 'metadata' }) : null,
+            x.text ? h('p', { text: x.text.length > 280 ? x.text.slice(0, 280) + '…' : x.text }) : null))));
         status.textContent = users.length + ' accounts · newest first · last 21 days' + (res.pending ? ' · ' + res.pending + ' still loading' : '') + (res.slowed ? ' · Instagram asked to slow down, more later' : '');
         if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing new' }), 'No posts in the last 21 days.'));
         miss.textContent = '';
         if ((res.missing || []).length) {
           miss.append(h('div', { class: 'section-title' }, 'Can’t be read – private or not a professional account'));
-          miss.append(h('div', { class: 'chips' }, res.missing.map((m) => h('a', { class: 'chip', href: igHref('https://www.instagram.com/' + m.u + '/'), target: '_blank', rel: 'noopener', title: m.reason, text: '@' + m.u }))));
+          miss.append(h('div', { class: 'chips' }, res.missing.map((m) => h('span', { class: 'chip miss-chip' },
+            h('a', { href: igHref('https://www.instagram.com/' + m.u + '/'), target: '_blank', rel: 'noopener', title: m.reason, text: '@' + m.u }),
+            h('button', { type: 'button', class: 'feed-x', 'aria-label': 'Remove @' + m.u + ' from this feed', text: '✕', onclick: async () => { try { await editUser(m.u, false); } catch (err) { toast(err.message); } } })))));
         }
         if (!res.pending || res.slowed) return;
         await new Promise((ok) => setTimeout(ok, 1500));

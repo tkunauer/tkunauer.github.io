@@ -502,3 +502,11 @@ a.link-btn { text-decoration: none; }
 .feed-post img, .feed-post video { width: 100%; border-radius: 10px; display: block; background: var(--accent-soft); max-height: 640px; object-fit: cover; }
 .feed-post p { margin: 8px 0 0; font-size: 14px; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; }
 .feed-head .loose { white-space: nowrap; flex: none; }
+
+.feed-post a.feed-plink { display: block; color: inherit; text-decoration: none; }
+.feed-post-head > span { display: inline-flex; align-items: center; gap: 4px; }
+.feed-x { border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 4px 6px; cursor: pointer; }
+.feed-add { display: flex; gap: 8px; margin: 0 0 10px; max-width: 560px; }
+.feed-add input { flex: 1; min-width: 0; }
+.miss-chip { display: inline-flex; align-items: center; gap: 2px; }
+.miss-chip a { color: inherit; text-decoration: none; }
