@@ -451,7 +451,7 @@ async function deleteItem(id: string) {
 
 async function reprocess(id: string, b: { caption?: string }) {
   const { data, error } = await db.from("items")
-    .update({ status: "pending", error: null, ...(b.caption ? { caption: b.caption } : {}) })
+    .update({ status: "pending", error: null, content_type: null, ...(b.caption ? { caption: b.caption } : {}) })
     .eq("id", id).select().single();
   if (error) throw error;
   if (b.caption) {
@@ -679,18 +679,21 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
       cover_path = fresh;
     }
     const hasText = !!caption || !!scraped.jsonLdRecipe;
+    // Already analysed elsewhere (e.g. a prepared import): only the picture was missing.
+    const done = !!item.content_type && !!item.summary;
     await db.from("items").update({
       caption,
       author: scraped.author ?? item.author,
       cover_path,
       title: item.title ?? scraped.title ?? null,
       extra: scraped.jsonLdRecipe ? { ...(item.extra ?? {}), jsonld_recipe: scraped.jsonLdRecipe } : item.extra ?? null,
-      status: hasText ? "waiting_ai" : "needs_caption",
-      error: hasText ? null : "Couldn't read the caption automatically. Paste it in to extract the recipe or tips.",
+      status: done ? "ready" : hasText ? "waiting_ai" : "needs_caption",
+      error: done ? item.error ?? null : hasText ? null : "Couldn't read the caption automatically. Paste it in to extract the recipe or tips.",
     }).eq("id", id);
-    return hasText;
+    return hasText && !done;
   } catch (e) {
-    await db.from("items").update({ status: "error", error: e instanceof Error ? e.message : String(e) }).eq("id", id);
+    const done = !!item.content_type && !!item.summary;
+    await db.from("items").update(done ? { status: "ready" } : { status: "error", error: e instanceof Error ? e.message : String(e) }).eq("id", id);
     return false;
   }
 }
