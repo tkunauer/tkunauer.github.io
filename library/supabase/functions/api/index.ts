@@ -489,7 +489,13 @@ function folderForCollection(folders: Folder[], col: string): Folder | null {
   return folders.find((f) => !f.parent_id && word(f.name) === target) ?? null;
 }
 
-async function importEntries(b: { entries?: { url?: string; collection?: string | null; caption?: string | null; author?: string | null }[] }) {
+type ImportEntry = {
+  url?: string; collection?: string | null; caption?: string | null; author?: string | null;
+  // Prepared import (analysed beforehand): folder path and the short analysis.
+  folder?: string | null; saved_at?: string | null; title?: string | null; summary?: string | null;
+  content_type?: string | null; tags?: unknown; tips?: unknown; places?: unknown;
+};
+async function importEntries(b: { entries?: ImportEntry[] }) {
   const entries = (b.entries ?? []).slice(0, 500);
   const folders = await allFolders();
   const { data: existing } = await db.from("items").select("ig_code,url");
@@ -506,14 +512,24 @@ async function importEntries(b: { entries?: { url?: string; collection?: string 
     seen.add(key);
     let folderId: string | null = null;
     const col = (e.collection ?? "").trim();
-    if (col) {
+    const preset = e.folder ? findFolder(folders, e.folder) : null;
+    if (preset) folderId = preset.id;
+    else if (col) {
       if (!folderFor.has(col)) folderFor.set(col, (folderForCollection(folders, col) ?? await ensureFolderPath(folders, col))?.id ?? null);
       folderId = folderFor.get(col) ?? null;
     }
     // Newer exports carry the caption and the owner, so the analysis works even if Instagram won't show the post.
     const caption = typeof e.caption === "string" && e.caption.trim() ? e.caption.trim().slice(0, 20000) : null;
     const author = typeof e.author === "string" && /^[\w.]{1,30}$/.test(e.author.trim()) ? e.author.trim() : null;
-    rows.push({ url, source: ig ? "instagram" : "web", ig_code: ig?.code ?? null, folder_id: folderId, auto_filed: !folderId, status: "pending", caption, author });
+    const row: Item = { url, source: ig ? "instagram" : "web", ig_code: ig?.code ?? null, folder_id: folderId, auto_filed: !folderId, status: "pending", caption, author };
+    const saved = str(e.saved_at, 40);
+    if (saved && !Number.isNaN(Date.parse(saved))) row.created_at = new Date(saved).toISOString();
+    // Already analysed: keep it; fetching the picture later marks it ready without the AI.
+    const prepared = str(e.summary, 600) ? normalize({ title: e.title, summary: e.summary, content_type: e.content_type, tags: e.tags, tips: e.tips, places: e.places }) : null;
+    if (prepared && prepared.content_type !== "recipe") {
+      Object.assign(row, { title: prepared.title, summary: prepared.summary, content_type: prepared.content_type, tags: prepared.tags, tips: prepared.tips, places: prepared.places });
+    }
+    rows.push(row);
   }
   for (let i = 0; i < rows.length; i += 100) {
     const { error } = await db.from("items").insert(rows.slice(i, i + 100));

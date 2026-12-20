@@ -1911,6 +1911,33 @@
     const alsoSaved = h('input', { type: 'checkbox', checked: '' });
     const run = async () => {
       if (!file.files.length) return toast('Choose the file first');
+      // A prepared import (already analysed, e.g. by Claude in a chat): add it directly.
+      const chosen = [...file.files];
+      const preparedFiles = chosen.filter((f) => /\.json$/i.test(f.name) && f.size < 30e6);
+      for (const f of preparedFiles) {
+        let data = null;
+        try { data = JSON.parse(await f.text()); } catch { data = null; }
+        if (!data || data.format !== 'library-import' || !Array.isArray(data.entries)) continue;
+        try {
+          let imported = 0, skipped = 0;
+          for (let n = 0; n < data.entries.length; n += 100) {
+            status.textContent = 'Adding prepared posts ' + Math.min(n + 100, data.entries.length) + ' / ' + data.entries.length + '…';
+            const r = await api('POST', '/import', { entries: data.entries.slice(n, n + 100) });
+            imported += r.imported; skipped += r.skipped;
+          }
+          await refresh();
+          for (let guard = 0; guard < 400; guard++) {
+            const r = await api('POST', '/queue/scrape');
+            status.textContent = imported + ' added, ' + skipped + ' already there. Fetching pictures… ' + r.remaining + ' left';
+            if (!r.remaining || !r.done) break;
+            if (guard % 4 === 3) refresh();
+          }
+          await refresh(); render();
+          status.textContent = imported + ' posts added, ' + skipped + ' already there. Posts that still need the AI wait for “Analyse now” on the home screen.';
+          toast('Prepared import done');
+        } catch (e) { status.textContent = 'Stopped: ' + e.message + ' – you can run it again, nothing gets doubled.'; }
+        return;
+      }
       let files;
       try {
         status.textContent = 'Reading the download…';
