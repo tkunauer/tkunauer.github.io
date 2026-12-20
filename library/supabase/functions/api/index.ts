@@ -56,11 +56,14 @@ const currentSpace = () => spaceStore.getStore() ?? "main";
 const SPACES: { name: string; code: string }[] = [
   ...(Deno.env.get("SPACE_CODES") ?? "").split(",").map((p) => {
     const at = p.indexOf(":");
-    return { name: p.slice(0, at).trim().toLowerCase(), code: p.slice(at + 1).trim() };
+    return { name: p.slice(0, at).trim().toLowerCase(), code: p.slice(at + 1).trim().replace(/^["']|["']$/g, "") };
   }).filter((x) => /^[a-z0-9_-]{1,32}$/.test(x.name) && x.code.length >= 8),
   ...(Deno.env.get("SPACE_CODE") ? [{ name: "main", code: Deno.env.get("SPACE_CODE")! }] : []),
 ];
-function spaceFor(code: string) {
+function spaceFor(raw: string) {
+  // Forgiving input: spaces, quotes or a pasted "name:code" still work (never the whole list).
+  let code = raw.trim().replace(/^["']|["']$/g, "").trim();
+  if (!code.includes(",") && code.includes(":")) code = code.slice(code.indexOf(":") + 1).trim();
   let found: string | null = null;
   for (const s of SPACES) if (safeEqual(code, s.code)) found = s.name; // check every code, so timing says nothing
   return found;
