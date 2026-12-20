@@ -482,3 +482,12 @@ a.link-btn { text-decoration: none; }
 .loose.places-link > .li:first-child { color: var(--accent); }
 .feed-card summary { display: flex; align-items: baseline; }
 .feed-card textarea { margin-top: 10px; }
+.feed-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 10px; margin-bottom: 6px; }
+.feed-tile { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); color: var(--text); text-decoration: none; }
+.feed-tile:hover { border-color: var(--accent); }
+.feed-ico { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex: none; }
+.feed-ico .li { width: 22px; height: 22px; }
+.feed-name { flex: 1; min-width: 0; }
+.feed-name strong { display: block; }
+.feed-name span { font-size: 13px; color: var(--muted); }
+.feed-open { font-size: 14px; font-weight: 600; color: var(--accent); }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.14.0
+// @version      2.15.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -18,7 +18,7 @@
 
 (function () {
   'use strict';
-  const VERSION = '2.14.0'; // keep in sync with @version above
+  const VERSION = '2.15.0'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -105,6 +105,16 @@
     return { api: String(c.a).replace(/\/+$/, ''), code: String(c.c) };
   }
   // One-tap connect from the Library app: instagram.com/#igf-setup=<setup code>. Removed from the address right away.
+  function takeFeedFromHash() {
+    const m = location.hash.match(/igf-feed=([^&]+)/);
+    if (!m) return;
+    const c = location.hash.match(/igf-city=([^&]+)/);
+    try {
+      sessionStorage.setItem('igf.feedOpen', decodeURIComponent(m[1]));
+      if (c) localStorage.setItem('igf.feedCity', JSON.stringify(decodeURIComponent(c[1])));
+    } catch (e) { /* private mode */ }
+    history.replaceState(null, '', location.pathname + location.search);
+  }
   async function takeSetupFromHash() {
     const m = location.hash.match(/igf-setup=([^&]+)/);
     if (!m) return false;
@@ -332,6 +342,35 @@
     #igf-root .igf-post p { margin-top: 8px; font-size: 14px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     #igf-root .igf-post .igf-kind { color: var(--muted); font-size: 12px; }
     #igf-root .igf-failed { margin-top: 14px; }
+    /* Start screen: a calm overview – your feeds first, then shortcuts, then the rest. */
+    #igf-root .igf-badge { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--chip); border-radius: 999px; padding: 4px 10px; margin-right: 4px; white-space: nowrap; }
+    #igf-root .igf-badge.igf-low { color: #b3261e; }
+    #igf-root .igf-head { display: flex; align-items: baseline; justify-content: space-between; margin: 26px 0 10px; }
+    #igf-root .igf-head h2 { margin: 0; }
+    #igf-root .igf-head a { color: var(--accent); font-size: 14px; font-weight: 600; text-decoration: none; }
+    #igf-root .igf-city { display: inline-flex; align-items: center; gap: 4px; }
+    #igf-root .igf-city svg { width: 14px; height: 14px; }
+    #igf-root .igf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (min-width: 560px) { #igf-root .igf-grid { grid-template-columns: repeat(3, 1fr); } }
+    #igf-root .igf-fcard { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; text-align: left; white-space: normal;
+      background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 16px; padding: 14px; min-height: 112px; }
+    #igf-root button.igf-fcard:hover { background: var(--chip); }
+    #igf-root .igf-fico { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: hsl(var(--h) 75% 93%); color: hsl(var(--h) 50% 35%); }
+    @media (prefers-color-scheme: dark) { #igf-root .igf-fico { background: hsl(var(--h) 35% 20%); color: hsl(var(--h) 70% 75%); } }
+    #igf-root .igf-fico svg { width: 22px; height: 22px; }
+    #igf-root .igf-fcard strong { font-size: 15px; font-weight: 700; display: block; }
+    #igf-root .igf-fcard small { font-size: 12px; color: var(--muted); font-weight: 500; }
+    #igf-root .igf-new { position: absolute; top: 12px; right: 12px; background: var(--accent); color: #fff; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 3px 8px; }
+    #igf-root .igf-short { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    #igf-root .igf-short a { display: flex; flex-direction: column; align-items: center; gap: 6px; text-decoration: none; color: var(--text); font-size: 12px; font-weight: 600; text-align: center; }
+    #igf-root .igf-short span.igf-sico { width: 52px; height: 52px; border-radius: 16px; background: var(--chip); display: grid; place-items: center; }
+    #igf-root .igf-short svg { width: 24px; height: 24px; }
+    #igf-root .igf-box { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 4px 14px 14px; }
+    #igf-root .igf-box .igf-label:first-child { margin-top: 12px; }
+    #igf-root .igf-empty { border: 1px dashed var(--line); border-radius: 16px; padding: 16px; color: var(--muted); font-size: 14px; }
+    #igf-root .igf-empty a { color: var(--accent); font-weight: 600; text-decoration: none; }
+    #igf-root .igf-tabs { position: sticky; top: calc(54px + env(safe-area-inset-top, 0px)); z-index: 1; background: var(--bg); padding: 10px 0; border-bottom: 1px solid var(--line); }
+    #igf-root .igf-tabs .igf-chips { max-width: 600px; margin: 0 auto; }
 
     #igf-pill {
       position: fixed; right: 12px; bottom: 76px; z-index: 2147483645;
@@ -445,7 +484,23 @@
     bookmark: ['M6 3h12v18l-6-5-6 5z'],
     library: ['M4 4h5v16H4z', 'M10 4h5v16h-5z', 'M16 5l4 1-3 15-4-1z'],
     chevron: ['M9 5l7 7-7 7'],
+    feed: ['M5 4h14a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z', 'M5 13h14a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z'],
+    calendar: ['M4 6h16v14H4z', 'M4 10h16', 'M8 3v5', 'M16 3v5'],
+    food: ['M7 3v8', 'M4.5 3v4.5a2.5 2.5 0 0 0 5 0V3', 'M7 11v10', 'M17 21V3c-2 1.5-3 4-3 7.5h3'],
+    globe: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', 'M3 12h18', 'M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.6-3.8-9S9.4 5.6 12 3z'],
+    spark: ['M11 3.5l1.9 5.1L18 10.5l-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9z', 'M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z'],
+    house: ['M4 11l8-6.5 8 6.5', 'M6 9.5V20h12V9.5'],
+    pin: ['M12 21s6.5-5.8 6.5-11.2a6.5 6.5 0 0 0-13 0C5.5 15.2 12 21 12 21z', 'M12 7.5a2.3 2.3 0 1 0 0 4.6 2.3 2.3 0 0 0 0-4.6z'],
+    heart: ['M12 20s-7.5-4.6-7.5-10.2A4.2 4.2 0 0 1 12 7.4a4.2 4.2 0 0 1 7.5 2.4C19.5 15.4 12 20 12 20z'],
+    music: ['M9 18V5.5l11-2V16', 'M6.5 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z', 'M17.5 13.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z'],
+    art: ['M12 3.5c-4.7 0-8.5 3.6-8.5 8.2 0 4.2 3.3 7.8 7.5 7.8 1.3 0 1.8-.8 1.8-1.6 0-1.2-1-1.5-1-2.6 0-1 .8-1.6 1.8-1.6h2.2c2.6 0 4.7-2 4.7-4.6 0-3.1-3.8-5.6-8.5-5.6z'],
+    clock: ['M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z', 'M12 7.5V12l3 2'],
   };
+  const TOPIC_ICON = [[/event|party|club|ausgehen|veranstalt|nightlife/i, 'calendar'], [/food|essen|koch|cook|recipe|rezept|restaurant|bar|drink/i, 'food'],
+    [/travel|reise|trip|places|orte/i, 'globe'], [/\bai\b|\bki\b|tech/i, 'spark'], [/home|interior|wohn|design/i, 'house'], [/music|musik|dj/i, 'music'],
+    [/art|kunst|kultur|culture|galer/i, 'art']];
+  const topicIcon = (t) => { const m = TOPIC_ICON.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; };
+  const hueOf = (t) => { let h = 0; for (const ch of String(t).toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
   function svgIcon(name) {
     const NS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(NS, 'svg');
@@ -549,11 +604,18 @@
       el('button', { class: 'igf-icon', type: 'button', 'aria-label': 'Back', style: 'transform:scaleX(-1)', on: { click: back } }, [svgIcon('chevron')]),
       el('h1', null, [topic, el('small', { text: city })]),
     ])]);
+    const others = feedTopics(city);
+    const tabs = others.length > 1 ? el('div', { class: 'igf-tabs' }, [el('div', { class: 'igf-chips' }, others.map((o) =>
+      el('button', { class: 'igf-chip' + (o.topic === topic ? ' igf-on' : ''), type: 'button', text: o.topic, on: { click: () => { if (o.topic !== topic) renderFeed(o.topic); } } })))]) : null;
+    const seenKey = 'igf.seen.' + cityKeyOf(city) + '.' + topic.toLowerCase();
+    setTimeout(() => lsSet(seenKey, Date.now()), 0);
     const status = el('p', { class: 'igf-status', text: '' });
     const list = el('div');
     const failed = el('div', { class: 'igf-failed' });
     const wrap = el('div', { class: 'igf-wrap' }, [status, list, failed]);
-    r.append(top, wrap);
+    r.append(top);
+    if (tabs) r.append(tabs);
+    r.append(wrap);
     if (!t || !t.users.length) { status.textContent = 'No accounts in this feed yet – add them in the Library under “What we like”.'; return; }
 
     // Big lists: show everything already loaded, and fetch the 15 accounts that waited longest – the rest follow next time.
@@ -597,22 +659,13 @@
       }
     })();
   }
-  function feedsBlock() {
-    const city = feedCity();
-    const topics = feedTopics(city);
-    const cities = feedCities();
-    if (!topics.length && cities.length < 2) return [];
-    const cityChip = (c) => el('button', { class: 'igf-chip' + (cityKeyOf(c) === cityKeyOf(city) ? ' igf-on' : ''), type: 'button', text: c,
-      on: { click: () => { lsSet(CITY_KEY, c); renderHome(); } } });
-    return [
-      el('h2', { text: 'Feeds' }),
-      cities.length > 1 ? el('div', { class: 'igf-chips', style: 'margin-bottom:10px' }, cities.map(cityChip)) : null,
-      topics.length ? el('div', { class: 'igf-feedrow' }, topics.map((t) => el('button', { class: 'igf-topic', type: 'button', on: { click: () => renderFeed(t.topic) } }, [
-        el('strong', { text: t.topic }), el('span', { text: t.users.length + (t.users.length === 1 ? ' account' : ' accounts') }),
-      ]))) : el('p', { class: 'igf-muted', text: 'No feeds for ' + city + ' yet.' }),
-    ];
+  function newCount(t, city) {
+    const seen = lsGet('igf.seen.' + cityKeyOf(city) + '.' + t.topic.toLowerCase(), 0);
+    if (!seen) return 0;
+    let n = 0;
+    t.users.forEach((u) => { const c = lsGet(POSTS_PREFIX + u, null); if (c) n += c.posts.filter((x) => x.at > seen).length; });
+    return n;
   }
-
   function renderHome() {
     loadTaste();
     const openFeed = sessionStorage.getItem(FEED_KEY);
@@ -624,16 +677,16 @@
     const favs = ((tasteCache && tasteCache.creators) || []).filter((c) => !c.hidden).slice(0, 20);
     const interests = ((tasteCache && tasteCache.interests) || []).filter((i) => i.status !== 'paused').slice(0, 5);
     const oldSearches = ((tasteCache && tasteCache.searches) || []).filter((q) => !load().recent.includes(q)).slice(0, 8);
-    // Events: the sources and hashtags you keep in the Library (Events → Our event taste & sources).
     const ev = (tasteCache && tasteCache.events) || {};
-    const city = (ev.city || 'Wien').toLowerCase();
+    const city = feedCity();
+    const cityLow = city.toLowerCase();
     const s = load();
     const r = root();
     r.dataset.screen = 'home';
     r.textContent = '';
     fitAroundInstagramNav();
 
-    const input = el('input', { class: 'igf-q', type: 'search', placeholder: 'Search', 'aria-label': 'Search Instagram', enterkeyhint: 'search', autocomplete: 'off' });
+    const input = el('input', { class: 'igf-q', type: 'search', placeholder: 'Search Instagram', 'aria-label': 'Search Instagram', enterkeyhint: 'search', autocomplete: 'off' });
     const altLink = el('a', { href: '#', text: 'via Google' });
     altLink.addEventListener('click', (e) => { e.preventDefault(); if (input.value.trim()) location.assign(googleUrl(input.value)); else input.focus(); });
 
@@ -644,27 +697,71 @@
     const chip = (q) => el('button', { class: 'igf-chip', type: 'button', text: q, on: { click: () => doSearch(q) } });
     const tagChip = (t) => el('a', { class: 'igf-chip', href: '/explore/tags/' + encodeURIComponent(t) + '/', text: '#' + t });
     const userChip = (u, pinned) => el('a', { class: 'igf-chip' + (pinned ? ' igf-pinned' : ''), href: '/' + u + '/', text: '@' + u });
-    const section = (title, kids) => [el('h2', { text: title }), ...kids];
+    const head = (title, link) => el('div', { class: 'igf-head' }, [el('h2', { text: title }), link || null]);
     const settings = settingsPanel(s);
 
+    // Top bar: name, time left today, Library, settings.
+    const left = hasLimit(s) ? secondsLeft(s) : null;
     const top = el('div', { class: 'igf-top' }, [el('div', { class: 'igf-top-in' }, [
-      el('h1', null, ['Focus', hasLimit(s) ? el('small', { text: fmtMin(secondsLeft(s)) + ' left' }) : null]),
+      el('h1', { text: 'Focus' }),
+      left != null ? el('span', { class: 'igf-badge' + (left < 5 * 60 ? ' igf-low' : ''), text: fmtMin(left) + ' left' }) : null,
       el('a', { class: 'igf-icon', href: LIB_APP, title: 'Our Library', 'aria-label': 'Our Library' }, [svgIcon('library')]),
-      savedHref ? el('a', { class: 'igf-icon', href: savedHref, title: 'Saved', 'aria-label': 'Saved collections' }, [svgIcon('bookmark')]) : null,
       el('button', { class: 'igf-icon', type: 'button', title: 'Settings', 'aria-label': 'Settings', on: { click: () => { settings.open = true; settings.scrollIntoView({ behavior: 'smooth', block: 'start' }); } } }, [svgIcon('gear')]),
     ])]);
+
+    // Feeds: one card per topic for the chosen city.
+    const topics = feedTopics(city);
+    const cities = feedCities();
+    const cityRow = cities.length > 1 ? el('div', { class: 'igf-chips', style: 'margin-bottom:10px' }, cities.map((c) =>
+      el('button', { class: 'igf-chip igf-city' + (cityKeyOf(c) === cityKeyOf(city) ? ' igf-on' : ''), type: 'button', on: { click: () => { lsSet(CITY_KEY, c); renderHome(); } } }, [svgIcon('pin'), c]))) : null;
+    const feedCards = topics.length
+      ? el('div', { class: 'igf-grid' }, topics.map((t) => {
+        const n = newCount(t, city);
+        return el('button', { class: 'igf-fcard', type: 'button', style: '--h:' + hueOf(t.topic), on: { click: () => renderFeed(t.topic) } }, [
+          el('span', { class: 'igf-fico' }, [svgIcon(topicIcon(t.topic))]),
+          el('span', null, [el('strong', { text: t.topic }), el('small', { text: t.users.length + (t.users.length === 1 ? ' account' : ' accounts') })]),
+          n ? el('span', { class: 'igf-new', text: n + ' new' }) : null,
+        ]);
+      }))
+      : el('p', { class: 'igf-empty' }, [conn ? 'No feeds for ' + city + ' yet. ' : 'Connect Our Library in Settings to see your feeds. ', conn ? el('a', { href: LIB_APP + '#/feeds', text: 'Set them up in the Library ›' }) : null]);
+
+    // Shortcuts
+    const short = (href, iconName, label) => el('a', { href }, [el('span', { class: 'igf-sico' }, [svgIcon(iconName)]), label]);
+    const shortcuts = el('div', { class: 'igf-short' }, [
+      short(LIB_APP, 'library', 'Library'),
+      short(LIB_APP + '#/events', 'calendar', 'Events'),
+      savedHref ? short(savedHref, 'bookmark', 'Saved') : short(LIB_APP + '#/places', 'pin', 'Places'),
+      short(LIB_APP + '#/taste', 'heart', 'We like'),
+    ]);
+
+    // Going out in the chosen city: quick searches, hashtags and a few of your event accounts.
+    const evCity = cityKeyOf(ev.city || 'Wien') === cityKeyOf(city);
+    const goingOut = [
+      ...['events ' + cityLow, 'food pop up ' + cityLow, 'vernissage ' + cityLow, 'club ' + cityLow].map(chip),
+      ...(evCity ? (ev.hashtags || []).slice(0, 6).map(tagChip) : []),
+    ];
+
+    const searches = [
+      s.recent.length ? el('p', { class: 'igf-label', text: 'Recent' }) : null,
+      s.recent.length ? el('div', { class: 'igf-chips' }, s.recent.map(chip)) : null,
+      el('p', { class: 'igf-label', text: 'Quick searches' }),
+      el('div', { class: 'igf-chips' }, s.quick.map(chip)),
+      oldSearches.length ? el('p', { class: 'igf-label', text: 'You used to search for' }) : null,
+      oldSearches.length ? el('div', { class: 'igf-chips' }, oldSearches.map(chip)) : null,
+    ];
 
     const wrap = el('div', { class: 'igf-wrap' }, [
       el('form', { class: 'igf-search', on: { submit: (e) => { e.preventDefault(); doSearch(input.value); } } }, [svgIcon('search'), input]),
       el('p', { class: 'igf-alt' }, ['Words, #hashtag or @account · ', altLink]),
 
-      favs.length ? el('div', { class: 'igf-stories', 'aria-label': 'Your creators' }, favs.map(storyRing)) : null,
+      head('Your feeds', conn ? el('a', { href: LIB_APP + '#/feeds', text: 'Edit' }) : null),
+      cityRow, feedCards,
 
-      ...feedsBlock(),
+      el('div', { style: 'margin-top:22px' }, [shortcuts]),
 
-      ...(s.recent.length ? section('Recent', [el('div', { class: 'igf-chips' }, s.recent.map(chip))]) : []),
+      ...(favs.length ? [head('Favourite creators'), el('div', { class: 'igf-stories', style: 'margin-top:0', 'aria-label': 'Your creators' }, favs.map(storyRing))] : []),
 
-      ...(interests.length ? section('Our interests', interests.map((it) => {
+      ...(interests.length ? [head('Our interests'), el('div', { class: 'igf-box' }, interests.map((it) => {
         const p = it.plan || {};
         return el('div', { class: 'igf-interest' }, [
           el('p', { class: 'igf-label igf-interest-name', text: it.name }),
@@ -674,25 +771,15 @@
             ...(p.creators || []).slice(0, 2).map((c) => userChip(c.u)),
           ]),
         ]);
-      })) : []),
+      }))] : []),
 
-      ...section('Events', [
-        el('div', { class: 'igf-chips igf-events' }, [
-          ...['food pop up ' + city, city + ' events', 'konzert ' + city, 'club ' + city].map(chip),
-          ...(ev.hashtags || []).slice(0, 8).map(tagChip),
-          ...(ev.sources || []).slice(0, 20).map((u) => userChip(u, true)),
-        ]),
-      ]),
+      head('Going out in ' + city),
+      el('div', { class: 'igf-chips igf-events' }, goingOut),
 
-      ...section('Quick searches', [el('div', { class: 'igf-chips' }, s.quick.map(chip))]),
-      ...(oldSearches.length ? section('You used to search for', [el('div', { class: 'igf-chips' }, oldSearches.map(chip))]) : []),
+      head('Searches'),
+      el('div', { class: 'igf-box' }, searches),
 
-      el('div', { class: 'igf-rows' }, [
-        rowLink(LIB_APP, 'library', 'Our Library', conn ? 'Recipes, places and tips you saved' : 'Not connected yet – Settings below'),
-        savedHref ? rowLink(savedHref, 'bookmark', 'Saved on Instagram', 'Your collections') : null,
-      ]),
-
-      hasLimit(s) ? el('div', { class: 'igf-card', style: 'margin-top:20px' }, [
+      hasLimit(s) ? el('div', { class: 'igf-card', style: 'margin-top:22px' }, [
         el('p', { text: Math.floor(used / 60) + ' of ' + Math.round(limitSeconds(s) / 60) + ' minutes used today' }),
         el('div', { class: 'igf-meter' }, [el('span', { style: 'width:' + pct + '%' })]),
       ]) : null,
@@ -1073,6 +1160,7 @@
   async function start() {
     await Promise.all([loadConn(), loadTasteCache()]);
     await takeSetupFromHash();
+    takeFeedFromHash();
     update(true);
     setInterval(() => { if (classify(location.pathname).type === 'allow') { scanTiles(); renderSaveButton(); } }, 800);
     document.addEventListener('click', onVideoTap, true);

@@ -184,6 +184,7 @@
     inbox: '<path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/><path d="M6 5h12l2.5 8.5V19h-17v-5.5z"/>',
     focus: '<circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    feed: '<rect x="4" y="3.5" width="16" height="7.5" rx="2"/><rect x="4" y="13" width="16" height="7.5" rx="2"/>',
     close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
     chevron: '<path d="M9.5 6l6 6-6 6"/>',
     list: '<path d="M9 6.5h11M9 12h11M9 17.5h11"/><path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" stroke-width="2.6"/>',
@@ -338,7 +339,8 @@
         h('button', { class: 'icon-btn ghost', type: 'button', 'aria-label': wide() ? 'Hide menu' : 'Close menu', title: wide() ? 'Hide menu' : 'Close menu', onclick: toggleNav }, line(wide() ? 'sidebar' : 'close'))),
       h('div', { class: 'nav-group' },
         link('#/', 'overview', 'Overview', active === 'home'),
-        link(eventsHref(), 'events', 'Events', active === 'events', soon ? soon + ' soon' : null, 'nav-events')),
+        link(eventsHref(), 'events', 'Events', active === 'events', soon ? soon + ' soon' : null, 'nav-events'),
+        link('#/feeds', 'feed', 'Feeds', active === 'feeds', ((taste && taste.feeds) || []).length || null)),
       h('div', { class: 'nav-title' }, h('span', { text: 'Topics' }),
         h('button', { class: 'nav-add', type: 'button', 'aria-label': 'New topic', title: 'New topic', onclick: () => createFolder(null) }, icon('plus'))),
       h('ul', { class: 'nav-tree' }, topics().map((t) => node(t, 0))),
@@ -364,10 +366,11 @@
     const isInbox = r.kind === 'inbox';
     const isTaste = r.kind === 'taste';
     const isPlaces = r.kind === 'places';
+    const isFeeds = r.kind === 'feeds';
     const top = folder ? topOf(folder.id) : isPlaces ? travelTopic() : null;
     const isEvents = r.kind === 'events' || isEventsTopic(top);
-    const title = isEvents ? 'Events' : isPlaces ? 'Places' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
-    const titleIcon = isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox ? 'inbox' : null;
+    const title = isEvents ? 'Events' : isPlaces ? 'Places' : isFeeds ? 'Feeds' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
+    const titleIcon = isFeeds ? 'feed' : isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox ? 'inbox' : null;
     const searchInput = h('input', { type: 'search', placeholder: isPlaces ? 'Search places…' : top && !isEvents ? 'Search in ' + top.name + '…' : 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
     searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
 
@@ -381,7 +384,7 @@
       h('div', { class: 'search' }, icon('search'), searchInput));
 
     const onPath = new Set(folder ? pathOf(folder.id).map((f) => f.id) : isPlaces && top ? [top.id] : []);
-    const active = isEvents ? 'events' : isTaste ? 'taste' : isInbox ? 'inbox' : folder ? folder.id : isPlaces && top ? top.id : 'home';
+    const active = isFeeds ? 'feeds' : isEvents ? 'events' : isTaste ? 'taste' : isInbox ? 'inbox' : folder ? folder.id : isPlaces && top ? top.id : 'home';
     const list = h('main', { id: 'list' });
     app.append(h('div', { class: 'shell' },
       sideNav(active, onPath),
@@ -392,6 +395,7 @@
     function renderList() {
       list.textContent = '';
       if (isPlaces) return renderPlaces(list, r.id);
+      if (isFeeds) return renderFeeds(list);
       if (query.trim()) return renderSearch(list, query.trim(), isEvents ? null : top, renderList);
       if (isInbox) return renderUnsorted(list, renderList);
       if (isTaste) return renderTaste(list);
@@ -1810,7 +1814,7 @@
     ta.value = usersText(f.users);
     const title = f.topic + (f.city ? ' · ' + f.city : '');
     return h('details', { class: 'panel feed-card' },
-      h('summary', null, h('strong', { text: title }), h('span', { class: 'hint', style: 'margin:0 0 0 8px', text: f.users.length + ' accounts' })),
+      h('summary', null, h('strong', { text: title }), h('span', { class: 'hint', style: 'margin:0 0 0 8px', text: f.users.length + (f.users.length === 1 ? ' account' : ' accounts') })),
       ta,
       h('div', { class: 'row-btns', style: 'margin-top:10px;display:flex;gap:8px' },
         h('button', { class: 'btn small', type: 'button', text: 'Save', onclick: async (e) => {
@@ -1839,19 +1843,37 @@
         h('label', { class: 'field', text: 'Instagram accounts' }), users,
         h('div', { style: 'margin-top:12px' }, h('button', { class: 'btn', type: 'submit', text: 'Add feed' }))));
   }
-  function feedsSection(list) {
+  // Posts can only be loaded inside Instagram (your login), so a feed opens in Instagram Focus – in Safari.
+  function focusFeedHref(f) {
+    return igHref('https://www.instagram.com/#igf-feed=' + encodeURIComponent(f.topic) + (f.city ? '&igf-city=' + encodeURIComponent(f.city) : ''), true);
+  }
+  function feedTopicIcon(t) { const m = ICON_GUESS.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; }
+  function renderFeeds(list) {
     const feeds = (taste && taste.feeds) || [];
-    list.append(h('div', { class: 'section-title' }, 'Feeds'));
-    list.append(h('p', { class: 'hint', style: 'margin:0 0 12px' }, 'One list of accounts per topic, optionally per city. Instagram Focus shows their newest posts as a feed – choose the city there when you travel. “Events” lists are also what the event search checks first.'));
-    const byTopic = [...feeds].sort((a, b) => a.topic.localeCompare(b.topic) || String(a.city || '').localeCompare(String(b.city || '')));
-    byTopic.forEach((f) => list.append(feedCard(f)));
+    list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Your own feeds: the accounts you follow, per topic and city – no algorithm. Tap one to read it in Instagram Focus (Safari); the lists are kept here. On a trip, switch the city in Focus.'));
+    if (!feeds.length) list.append(h('div', { class: 'empty' }, h('strong', { text: 'No feeds yet' }), 'Add one below – e.g. Food · Wien with the accounts of your favourite places.'));
+    const groups = new Map();
+    const home = String((eventsData && eventsData.prefs && eventsData.prefs.city) || 'Wien').toLowerCase();
+    const rank = (f) => (!f.city ? 1 : String(f.city).toLowerCase() === home ? 0 : 2);
+    [...feeds].sort((a, b) => rank(a) - rank(b) || String(a.city || '').localeCompare(String(b.city || '')) || a.topic.localeCompare(b.topic))
+      .forEach((f) => { const k = f.city || 'Everywhere'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(f); });
+    groups.forEach((fs, city) => {
+      list.append(h('div', { class: 'section-title' }, h('span', null, line('pin'), ' ' + city)));
+      list.append(h('div', { class: 'feed-tiles' }, fs.map((f) => h('a', { class: 'feed-tile', href: focusFeedHref(f), target: '_blank', rel: 'noopener' },
+        h('span', { class: 'feed-ico' }, line(feedTopicIcon(f.topic))),
+        h('span', { class: 'feed-name' }, h('strong', { text: f.topic }), h('span', { text: f.users.length + (f.users.length === 1 ? ' account' : ' accounts') })),
+        h('span', { class: 'feed-open', text: 'Open ›' })))));
+    });
+    list.append(h('div', { class: 'section-title' }, 'Edit the lists'));
+    feeds.forEach((f) => list.append(feedCard(f)));
     list.append(newFeedForm());
   }
 
   function renderTaste(list) {
     const all = taste && taste.creators || [];
     const ints = taste && taste.interests || [];
-    if (!isDemo()) feedsSection(list);
+    if (!isDemo()) list.append(h('a', { class: 'loose places-link', href: '#/feeds' }, line('feed'),
+      h('span', { text: 'Feeds – the accounts you follow per topic and city' }), line('chevron', 'go')));
     list.append(h('div', { class: 'section-title' }, 'Our interests'));
     const active = ints.filter((i) => i.status !== 'paused'), paused = ints.filter((i) => i.status === 'paused');
     active.forEach((it) => list.append(interestCard(it)));
