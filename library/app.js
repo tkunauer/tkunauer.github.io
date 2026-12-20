@@ -808,25 +808,35 @@
     const likes = h('textarea', { class: 'input', rows: 3, placeholder: 'e.g. food pop-ups and supper clubs, house and disco, jazz bars, natural wine, small markets – no big mainstream parties' });
     likes.value = prefs.likes || '';
     const sources = h('textarea', { class: 'input', rows: 2, placeholder: '@club_name @food.popup.vienna …' });
-    sources.value = (prefs.sources || []).map((u) => '@' + u).join(' ');
+    sources.value = sources.defaultValue = (prefs.sources || []).map((u) => '@' + u).join(' ');
     const tags = h('input', { class: 'input', placeholder: '#foodpopupwien #wienevents …', value: (prefs.hashtags || []).map((t) => '#' + t).join(' ') });
+    tags.defaultValue = tags.value;
+    const here = prefs.city || 'Wien';
+    const others = (prefs.cities || []).filter((c) => c.name.toLowerCase() !== here.toLowerCase());
+    const switchTo = async (name) => {
+      try { const p = await api('PATCH', '/events/prefs', { city: name }); eventsData = Object.assign(eventsData || { finds: [] }, { prefs: p }); saveCache(); toast('Now: ' + name); render(); }
+      catch (err) { toast(err.message); }
+    };
     const save = h('button', { class: 'btn', type: 'submit', text: 'Save' });
     const form = h('form', { onsubmit: async (e) => {
       e.preventDefault(); save.disabled = true;
       try {
-        const p = await api('PATCH', '/events/prefs', {
-          city: city.value.trim(), likes: likes.value.trim(),
-          sources: sources.value.split(/[\s,]+/).filter(Boolean), hashtags: tags.value.split(/[\s,]+/).filter(Boolean),
-        });
+        // Each city keeps its own sources: switching the city loads its list, unless you also edited the list.
+        const body = { city: city.value.trim(), likes: likes.value.trim() };
+        if (sources.value !== sources.defaultValue || city.value.trim() === (prefs.city || 'Wien')) body.sources = sources.value.split(/[\s,]+/).filter(Boolean);
+        if (tags.value !== tags.defaultValue || city.value.trim() === (prefs.city || 'Wien')) body.hashtags = tags.value.split(/[\s,]+/).filter(Boolean);
+        const p = await api('PATCH', '/events/prefs', body);
         eventsData = Object.assign(eventsData || { finds: [] }, { prefs: p }); saveCache(); toast('Saved – used for your event searches');
         render();
       } catch (err) { toast(err.message); save.disabled = false; }
     } },
-      h('label', { class: 'field', text: 'Home city (for searches – on trips, just type another one)' }), city,
+      h('label', { class: 'field', text: 'City (home or trip – each city keeps its own sources)' }), city,
+      others.length ? h('div', { class: 'chips', style: 'margin-top:8px' }, h('span', { class: 'hint', style: 'margin:0 6px 0 0', text: 'Switch to:' }),
+        others.map((c) => h('button', { type: 'button', class: 'chip', text: c.name + (c.sources ? ' · ' + c.sources : ''), onclick: () => switchTo(c.name) }))) : null,
       h('label', { class: 'field', text: 'What we like at events' }), likes,
-      h('label', { class: 'field', text: 'Event sources on Instagram – clubs, venues, pop-ups you trust' }), sources,
+      h('label', { class: 'field', text: 'Event sources in ' + here + ' – clubs, venues, pop-ups you follow' }), sources,
       h('label', { class: 'field', text: 'Hashtags to check' }), tags,
-      h('div', { class: 'hint', text: 'Sources and hashtags also show up in Instagram Focus under “Events”.' }),
+      h('div', { class: 'hint', text: 'The event search checks these first. They also show up in Instagram Focus under “Events”.' }),
       h('div', { style: 'margin-top:14px' }, save));
     return h('details', { class: 'panel' }, h('summary', { text: 'Our event taste & sources' }), form);
   }

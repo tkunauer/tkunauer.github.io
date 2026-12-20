@@ -1009,7 +1009,9 @@ async function filterTiles(b: { query?: string; interests?: string; tiles?: { co
 // Taste: which creators and topics you like
 // ---------------------------------------------------------------------------
 type Signal = { u: string; saved: number; liked: number; commented: number; searched: number; following: number; last: number | null; cols: Record<string, number> };
-type EventPrefs = { city?: string; likes?: string; sources?: string[]; hashtags?: string[] };
+type CityLists = { sources: string[]; hashtags: string[] };
+// sources/hashtags belong to the current city; every city keeps its own lists in "cities" (home and trips).
+type EventPrefs = { city?: string; likes?: string; sources?: string[]; hashtags?: string[]; cities?: Record<string, CityLists & { name: string }> };
 type TasteRow = { creators: Signal[]; topics: string[]; searches: string[]; prefs: { pinned?: string[]; hidden?: string[]; events?: EventPrefs; limits?: { daily_usd?: number } }; imported_at: string | null };
 const USER_RE = /^[a-z0-9._]{1,30}$/;
 const num = (v: unknown, max = 100000) => (typeof v === "number" && isFinite(v) && v > 0 ? Math.min(Math.round(v), max) : 0);
@@ -1171,17 +1173,39 @@ function weekendRange(today = viennaDate()) {
   return { from: addDays(today, toFri), to: addDays(today, toFri + 2) };
 }
 
+const CITY_ALIAS: Record<string, string> = { vienna: "wien", viena: "wien", vienne: "wien", "buenos aires": "buenos aires", baires: "buenos aires", caba: "buenos aires", bsas: "buenos aires" };
+function cityKey(c?: string | null) {
+  const k = String(c ?? "").toLowerCase().replace(/,.*$/, "").replace(/\s+/g, " ").trim();
+  return CITY_ALIAS[k] ?? k;
+}
+function cityLists(p: EventPrefs | undefined, city: string): CityLists {
+  const own = p?.cities?.[cityKey(city)];
+  if (own) return { sources: own.sources ?? [], hashtags: own.hashtags ?? [] };
+  // Lists saved before there were several cities belong to the home city.
+  return cityKey(city) === cityKey(p?.city || "Wien") && !p?.cities ? { sources: p?.sources ?? [], hashtags: p?.hashtags ?? [] } : { sources: [], hashtags: [] };
+}
 function eventPrefsOut(p?: EventPrefs) {
-  return { city: p?.city || "Wien", likes: p?.likes ?? "", sources: p?.sources ?? [], hashtags: p?.hashtags ?? [] };
+  const city = p?.city || "Wien";
+  const lists = cityLists(p, city);
+  const cities = Object.values(p?.cities ?? {}).map((c) => ({ name: c.name, sources: c.sources.length, hashtags: c.hashtags.length }));
+  return { city, likes: p?.likes ?? "", sources: lists.sources, hashtags: lists.hashtags, cities };
 }
 
 async function setEventPrefs(b: Item) {
   const row = await tasteRow();
-  const next: EventPrefs = { ...(row.prefs.events ?? {}) };
+  const old: EventPrefs = row.prefs.events ?? {};
+  const next: EventPrefs = { ...old, cities: { ...(old.cities ?? {}) } };
+  // Carry lists from before per-city lists over to the home city.
+  if (!old.cities && (old.sources?.length || old.hashtags?.length)) next.cities![cityKey(old.city || "Wien")] = { name: old.city || "Wien", sources: old.sources ?? [], hashtags: old.hashtags ?? [] };
   if ("city" in b) next.city = str(b.city, 80) ?? undefined;
   if ("likes" in b) next.likes = str(b.likes, 600) ?? undefined;
-  if ("sources" in b) next.sources = [...new Set(strs(b.sources, 80).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))];
-  if ("hashtags" in b) next.hashtags = [...new Set(strs(b.hashtags, 40).map((t) => t.toLowerCase().replace(/^#/, "").replace(/[^\p{L}\p{N}_]/gu, "")).filter(Boolean))];
+  const city = next.city || "Wien";
+  const lists = cityLists(next, city);
+  if ("sources" in b) lists.sources = [...new Set(strs(b.sources, 120).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))];
+  if ("hashtags" in b) lists.hashtags = [...new Set(strs(b.hashtags, 40).map((t) => t.toLowerCase().replace(/^#/, "").replace(/[^\p{L}\p{N}_]/gu, "")).filter(Boolean))];
+  if ("sources" in b || "hashtags" in b || next.cities![cityKey(city)]) next.cities![cityKey(city)] = { name: next.cities![cityKey(city)]?.name ?? city, ...lists };
+  if (!lists.sources.length && !lists.hashtags.length) delete next.cities![cityKey(city)];
+  next.sources = lists.sources; next.hashtags = lists.hashtags; // what Instagram Focus reads
   const { error } = await db.from("taste").upsert({
     id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
     prefs: { ...row.prefs, events: next }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
@@ -1205,7 +1229,7 @@ Suche im Web nach konkreten Terminen im angegebenen Zeitraum: Programme von Loka
 Nur Termine, die du in einer Quelle gefunden hast und die im Zeitraum liegen. Nichts erfinden; Datum, Uhrzeit und Ort genau wie in der Quelle. Lieber 6 gute als 15 vage. Pro Termin: Name, Datum und Uhrzeit, Ort mit Adresse, Art, Preis falls bekannt, Link zur Quelle, ein Satz, warum es zum Paar passt. Antworte auf Deutsch.`;
 
 /** Search the web for events, then turn the findings into a clean list. */
-async function scoutEvents(o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string }) {
+async function scoutEvents(o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[] }) {
   if (!anthropic) throw new Error("Finding events needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
   const today = viennaDate();
   const ask = [
@@ -1214,6 +1238,7 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
     `Gesucht: ${o.query}`,
     o.likes ? `Was ihnen bei Events gefällt: ${o.likes}` : "",
     o.taste ? `Was sie sonst mögen:\n${o.taste}` : "",
+    o.follows?.length ? `Instagram-Accounts in ${o.city}, denen sie folgen (Veranstalter, Clubs, Lokale, Kollektive): ${o.follows.slice(0, 40).map((u) => "@" + u).join(" ")}. Schau zuerst, ob diese im Zeitraum etwas ankündigen – über ihre Websites, Resident Advisor, Eventbrite, Passline, Ticket-Seiten oder Berichte. Instagram selbst kannst du nicht lesen.` : "",
   ].filter(Boolean).join("\n");
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: ask }];
   let text = "";
@@ -1247,7 +1272,8 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
 
 async function findEvents(b: Item) {
   if (!anthropic) throw new Error("Finding events needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
-  const prefs = eventPrefsOut((await tasteRow()).prefs.events);
+  const raw: EventPrefs | undefined = (await tasteRow()).prefs.events;
+  const prefs = eventPrefsOut(raw);
   const today = viennaDate();
   let from = typeof b.from === "string" && ISO_DAY.test(b.from) && b.from >= today ? b.from : today;
   let to = typeof b.to === "string" && ISO_DAY.test(b.to) ? b.to : addDays(from, 6);
@@ -1264,10 +1290,10 @@ async function findEvents(b: Item) {
   await checkBudget();
   const { data: row, error } = await db.from("event_finds").insert({ kind: "search", query, city, date_from: from, date_to: to }).select().single();
   if (error) throw error;
-  return await fillFind(row.id, { query, city, from, to, likes: prefs.likes });
+  return await fillFind(row.id, { query, city, from, to, likes: prefs.likes, follows: cityLists(raw, city).sources });
 }
 
-async function fillFind(id: string, o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string }) {
+async function fillFind(id: string, o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[] }) {
   try {
     const events = await scoutEvents(o);
     const { data } = await db.from("event_finds").update({ events, status: "ready", error: null }).eq("id", id).select().single();
