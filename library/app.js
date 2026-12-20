@@ -52,6 +52,8 @@
   let asks = cached.asks || [];
   let taste = cached.taste || null; // {creators, topics, searches, imported_at}
   let eventsData = cached.events || null; // {prefs, finds, weekend, today, ai}
+  let space = cached.space || '';
+  const libTitle = () => (space && space !== 'main' ? space.charAt(0).toUpperCase() + space.slice(1) + '’s library' : 'Our Library');
   let aiMode = cached.ai || 'claude-api'; // 'claude-api' = assistant in the app; 'claude-app' = via the Claude connector
   let pollTimer = null;
   let pollUntil = 0;
@@ -72,14 +74,14 @@
     while (added) { added = false; folders.forEach((f) => { if (f.parent_id && out.has(f.parent_id) && !out.has(f.id)) { out.add(f.id); added = true; } }); }
     return out;
   }
-  function saveCache() { store.set(CACHE_KEY, { folders, items, asks, ai: aiMode, taste, events: eventsData }); }
+  function saveCache() { store.set(CACHE_KEY, { folders, items, asks, ai: aiMode, space, taste, events: eventsData }); }
   function countIn(id) { const ids = descendantIds(id); return items.filter((i) => i.folder_id && ids.has(i.folder_id)).length; }
 
   async function refresh() {
     if (!config) return;
     try {
       const data = await api('GET', '/library');
-      folders = data.folders; items = data.items; asks = data.asks || []; aiMode = data.ai || aiMode;
+      folders = data.folders; items = data.items; asks = data.asks || []; aiMode = data.ai || aiMode; space = data.space || space;
       const [t, ev] = await Promise.all([api('GET', '/taste').catch(() => null), api('GET', '/events').catch(() => null)]);
       if (t) taste = t;
       if (ev) eventsData = ev;
@@ -332,7 +334,7 @@
     const soon = upcomingCount();
     const chrome = isIOS && store.get(IG_BROWSER_KEY, 'safari') === 'chrome';
     return h('nav', { class: 'side', id: 'side', 'aria-label': 'Library' },
-      h('div', { class: 'side-head' }, h('strong', { text: 'Our Library' }),
+      h('div', { class: 'side-head' }, h('strong', { text: libTitle() }),
         h('button', { class: 'icon-btn ghost', type: 'button', 'aria-label': wide() ? 'Hide menu' : 'Close menu', title: wide() ? 'Hide menu' : 'Close menu', onclick: toggleNav }, line(wide() ? 'sidebar' : 'close'))),
       h('div', { class: 'nav-group' },
         link('#/', 'overview', 'Overview', active === 'home'),
@@ -363,7 +365,7 @@
     const isTaste = r.kind === 'taste';
     const top = folder ? topOf(folder.id) : null;
     const isEvents = r.kind === 'events' || isEventsTopic(top);
-    const title = isEvents ? 'Events' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : 'Our Library';
+    const title = isEvents ? 'Events' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
     const titleIcon = isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox ? 'inbox' : null;
     const searchInput = h('input', { type: 'search', placeholder: top && !isEvents ? 'Search in ' + top.name + '…' : 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
     searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
@@ -1291,7 +1293,7 @@
   function setupForm(onDone) {
     const setupCode = h('textarea', { class: 'input', rows: 3, placeholder: 'Paste the setup code from your partner…', autocapitalize: 'off', autocomplete: 'off' });
     const apiIn = h('input', { class: 'input', type: 'url', placeholder: 'https://xxxx.supabase.co/functions/v1/api', autocapitalize: 'off', value: config ? config.api : '' });
-    const codeIn = h('input', { class: 'input', type: 'password', placeholder: 'Space code', autocapitalize: 'off', value: config ? config.code : '' });
+    const codeIn = h('input', { class: 'input', type: 'password', placeholder: 'Personal code', autocapitalize: 'off', value: config ? config.code : '' });
     const b1 = h('button', { class: 'btn block', text: 'Connect with setup code', onclick: () => {
       let c; try { c = decodeSetup(setupCode.value); } catch (e) { return toast('That setup code doesn’t look right'); }
       testAndSave(c, b1).then(onDone);
@@ -1304,7 +1306,7 @@
       h('div', { class: 'panel' }, h('h3', { text: 'Got a setup code?' }), setupCode, h('div', { style: 'margin-top:10px' }, b1)),
       h('div', { class: 'panel' }, h('h3', { text: 'Or enter the details' }),
         h('label', { class: 'field', style: 'margin-top:0', text: 'Server address' }), apiIn,
-        h('label', { class: 'field', text: 'Space code (your shared password)' }), codeIn,
+        h('label', { class: 'field', text: 'Your personal code' }), codeIn,
         h('div', { style: 'margin-top:14px' }, b2)),
       h('p', { class: 'hint' }, 'First time? Follow the ', h('a', { href: 'setup.html', target: '_blank' }, 'setup guide'), '.'),
       window.LibraryDemo && !onDone ? h('div', { class: 'panel claude' }, h('h3', { text: 'Just looking?' }),
@@ -1373,7 +1375,7 @@
         h('label', { class: 'field', text: 'URL' }), h('input', { class: 'input', readonly: true, value: apiBase() + '/items' }),
         h('label', { class: 'field', text: 'Header x-space-code' }), h('input', { class: 'input', readonly: true, value: config.code })),
       h('details', { class: 'panel' }, h('summary', { text: 'Optional: Claude app connector' }),
-        h('p', { class: 'hint', style: 'margin-top:0' }, 'Add this once in the Claude app (Settings → Connectors → Add custom connector). Then Claude can sort, analyse and answer questions about your library. ', h('a', { href: 'setup.html#claude', target: '_blank' }, 'Guide'), '. Keep this link private – it contains your space code.'),
+        h('p', { class: 'hint', style: 'margin-top:0' }, 'Add this once in the Claude app (Settings → Connectors → Add custom connector). Then Claude can sort, analyse and answer questions about your library. ', h('a', { href: 'setup.html#claude', target: '_blank' }, 'Guide'), '. Keep this link private – it contains your personal code.'),
         h('input', { class: 'input', readonly: true, value: apiBase() + '/mcp/' + encodeURIComponent(config.code) }),
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn secondary', text: 'Copy connector link', onclick: async () => {
           try { await navigator.clipboard.writeText(apiBase() + '/mcp/' + encodeURIComponent(config.code)); toast('Copied'); } catch (e) { toast('Select the text and copy it'); }

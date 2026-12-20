@@ -19,6 +19,7 @@
   li { margin: 7px 0; }
   code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; background: var(--surface-2); padding: 1px 6px; border-radius: 6px; word-break: break-all; }
   .copyrow { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+  .copyrow input { font: inherit; padding: 8px 10px; border: 1px solid var(--line, #ccc); border-radius: 8px; background: var(--surface, #fff); color: inherit; width: 140px; }
   .tip { background: var(--accent-soft); border-radius: 12px; padding: 12px 14px; font-size: 15px; margin-top: 12px; }
   .cost { background: var(--warn-soft); border-radius: 12px; padding: 12px 14px; font-size: 15px; margin-top: 12px; }
 </style>
@@ -61,12 +62,14 @@
       <li>Name it exactly <code>api</code>. Delete the example code and paste the server code:
         <div class="copyrow"><button class="btn" data-copy="supabase/functions/api/index.ts">Copy server code</button></div>
         Then click <strong>Deploy</strong>.</li>
-      <li>Open the function’s <strong>Details/Settings</strong> and turn <strong>off</strong> “Enforce JWT verification” (sometimes called “Verify JWT”). The app uses your space code instead. Save.</li>
+      <li>Open the function’s <strong>Details/Settings</strong> and turn <strong>off</strong> “Enforce JWT verification” (sometimes called “Verify JWT”). The app uses your personal codes instead. Save.</li>
       <li>Go to <strong>Edge Functions → Secrets</strong> and add two secrets:
         <ul>
           <li><code>ANTHROPIC_API_KEY</code> = the key from step 1</li>
-          <li><code>SPACE_CODE</code> = your shared password. Use this randomly generated one:
-            <div class="copyrow"><span class="mono" id="gen"></span><button class="btn secondary" id="copyGen">Copy</button></div></li>
+          <li><code>SPACE_CODES</code> = one private code per person, so each of you gets your own library. Type your first names (lowercase, no spaces), then copy the whole value:
+            <div class="copyrow"><input id="n1" value="me" aria-label="First person's name" autocomplete="off"> <input id="n2" value="partner" aria-label="Second person's name" autocomplete="off"></div>
+            <div class="copyrow"><span class="mono" id="gen"></span><button class="btn secondary" id="copyGen">Copy</button></div>
+            Each person later signs in with only the part after their name. Keep a note of both codes in your password manager. Want a third library later? Add <code>,name:code</code> to the secret.</li>
         </ul></li>
       <li>Your <strong>server address</strong> is shown on the function’s page. It looks like
         <code>https://abcdefgh.supabase.co/functions/v1/api</code></li>
@@ -79,10 +82,10 @@
     <ol>
       <li>Open <a href="./">tkunauer.github.io/library</a> in <strong>Safari</strong>.</li>
       <li>Tap <strong>Share</strong> → <strong>Add to Home Screen</strong> → make sure “Open as Web App” is on → <strong>Add</strong>.</li>
-      <li>Open <strong>Library</strong> from your home screen and enter the server address and space code.</li>
-      <li>In the app tap ⚙︎ → <strong>Add a phone or computer</strong> → <strong>Copy link</strong> and send it to your partner (AirDrop or a message). Opening the link connects their phone – or your laptop – straight away.</li>
+      <li>Open <strong>Library</strong> from your home screen and enter the server address and <strong>your own</strong> code (the part after your name).</li>
+      <li>For your laptop: in the app tap ⚙︎ → <strong>Add a phone or computer</strong> → <strong>Copy link</strong> and open it there. It connects to your library.</li>
     </ol>
-    <div class="tip"><strong>Your partner:</strong> only needs step 4 (Add to Home Screen) and then pastes the setup code into the app. Done.</div>
+    <div class="tip"><strong>Your partner:</strong> does step 4 on their phone and enters the same server address with <strong>their</strong> code. Their library is separate: neither of you sees the other’s saves. Don’t send them your own setup link, it would open your library.</div>
   </section>
 
   <section class="step" id="shortcut">
@@ -133,7 +136,8 @@
       <li>Recipes that are only <strong>spoken</strong> in a video can’t be read automatically. Open the post, tap “Add the caption” or Edit, and type them in.</li>
       <li>If Instagram blocks reading a caption, the post shows “Needs caption”. Paste the caption text, then let Claude analyse it.</li>
       <li>Videos play inside the app with Instagram’s official player. Only public posts can be shown this way.</li>
-      <li>Anyone who has the space code or the connector link can see and change the library, so only share it with each other.</li>
+      <li>Anyone who has your code, setup link or connector link can see and change your library, so keep them to yourself.</li>
+      <li>You share one server and one Claude key, so the daily AI limit and the cost overview in ⚙︎ Settings count per person.</li>
     </ul>
   </section>
 
@@ -144,9 +148,13 @@
 </main>
 <script>
   (function () {
-    var bytes = new Uint8Array(18); crypto.getRandomValues(bytes);
-    var code = Array.from(bytes, function (b) { return 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]; }).join('').replace(/(.{6})(?!$)/g, '$1-');
-    document.getElementById('gen').textContent = code;
+        function mk() { var b = new Uint8Array(18); crypto.getRandomValues(b); return Array.from(b, function (x) { return 'abcdefghjkmnpqrstuvwxyz23456789'[x % 31]; }).join('').replace(/(.{6})(?!$)/g, '$1-'); }
+    var c1 = mk(), c2 = mk(), code = '';
+    function nm(id, d) { return (document.getElementById(id).value.toLowerCase().replace(/[^a-z0-9_-]/g, '') || d); }
+    function show() { code = nm('n1', 'me') + ':' + c1 + ',' + nm('n2', 'partner') + ':' + c2; document.getElementById('gen').textContent = code; }
+    document.getElementById('n1').addEventListener('input', show);
+    document.getElementById('n2').addEventListener('input', show);
+    show();
     function copy(text, btn) {
       var done = function () { var t = btn.textContent; btn.textContent = 'Copied ✓'; setTimeout(function () { btn.textContent = t; }, 1600); };
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { fallback(text); done(); });

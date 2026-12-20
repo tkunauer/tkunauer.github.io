@@ -7,7 +7,7 @@ create table if not exists public.folders (
   id         uuid primary key default gen_random_uuid(),
   name       text not null,
   parent_id  uuid references public.folders(id) on delete set null,
-  icon       text,                                 -- emoji shown on the topic tab
+  icon       text,                                 -- icon shown in the menu
   position   integer,                              -- order of the topic tabs (lowest first)
   created_at timestamptz not null default now()
 );
@@ -124,22 +124,20 @@ insert into storage.buckets (id, name, public)
 values ('covers', 'covers', true)
 on conflict (id) do nothing;
 
--- Starter topics (tabs) and their categories (only if there are no folders yet).
--- Rename, nest, re-icon or delete them in the app at any time.
-do $$
-declare c uuid; t uuid; s uuid; k uuid;
-begin
-  if exists (select 1 from public.folders) then return; end if;
-  insert into public.folders (name, icon, position) values ('Cooking', 'cook', 1) returning id into c;
-  insert into public.folders (name, parent_id) values
-    ('Austrian & Alpine', c), ('Italian & Mediterranean', c), ('Asian', c), ('Curries & Noodles', c),
-    ('Seafood & Fish', c), ('Meat & Poultry', c), ('Salads & Veg', c), ('Snacks & Sides', c), ('Baking & Sweets', c);
-  insert into public.folders (name, icon, position) values ('Travel & Places', 'travel', 2) returning id into t;
-  insert into public.folders (name, parent_id) values ('Argentina', t), ('Vienna', t);
-  insert into public.folders (name, icon, position) values ('Sport & Outdoors', 'sport', 6) returning id into s;
-  insert into public.folders (name, parent_id) values ('Cycling', s), ('Hiking', s), ('Training', s);
-  insert into public.folders (name, icon, position) values ('Culture', 'culture', 8) returning id into k;
-  insert into public.folders (name, parent_id) values ('Music', k), ('Art & Film', k);
-  insert into public.folders (name, icon, position) values
-    ('Events', 'events', 3), ('AI & Tech', 'ai', 4), ('Home & Interior', 'home', 5), ('Work & Business', 'work', 7), ('Style & Grooming', 'style', 9);
-end $$;
+-- One library per person: every row belongs to a "space" (the name from the SPACE_CODES secret).
+-- The server only ever reads and writes the rows of the person whose code was sent.
+alter table public.folders     add column if not exists space text not null default 'main';
+alter table public.items       add column if not exists space text not null default 'main';
+alter table public.asks        add column if not exists space text not null default 'main';
+alter table public.taste       add column if not exists space text not null default 'main';
+alter table public.interests   add column if not exists space text not null default 'main';
+alter table public.event_finds add column if not exists space text not null default 'main';
+alter table public.usage_log   add column if not exists space text not null default 'main';
+create index if not exists folders_space_idx     on public.folders(space);
+create index if not exists items_space_idx       on public.items(space);
+create index if not exists asks_space_idx        on public.asks(space);
+create index if not exists interests_space_idx   on public.interests(space);
+create index if not exists event_finds_space_idx on public.event_finds(space);
+create index if not exists usage_log_space_idx   on public.usage_log(space, day);
+
+-- Starter topics are created by the server the first time each person opens their library.

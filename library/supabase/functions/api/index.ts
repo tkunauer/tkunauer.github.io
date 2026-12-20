@@ -1,7 +1,8 @@
 // Our Library – backend (Supabase Edge Function, Deno)
 //
-// One function serves the whole API. Every request must carry the shared
-// "space code" in the `x-space-code` header; there are no user accounts.
+// One function serves the whole API. Each person has their own library ("space") and their
+// own code, sent in the `x-space-code` header; there are no user accounts. Every table row
+// carries the space it belongs to, and all reads and writes are limited to the caller's space.
 // The Claude connector uses /mcp/<space code> instead (no header possible).
 //
 // AI: with ANTHROPIC_API_KEY set, the server analyses every new post right away (sorting, recipe,
@@ -30,21 +31,59 @@
 //   PATCH  /events/prefs            { city?, likes?, sources?, hashtags? }
 //
 // Secrets (Project Settings -> Edge Functions -> Secrets):
-//   SPACE_CODE         the shared password you and your partner use (required)
+//   SPACE_CODES        one library per person: "name:code,name:code" (e.g. "tobias:abc…,anna:xyz…")
+//   SPACE_CODE         older single-library setups: one code for the library "main"
 //   CHEF_LOCATION      optional, default "Wien (Österreich)"
 //   ANTHROPIC_API_KEY  Claude API key: automatic analysis and the in-app assistant (a few cents a month)
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { AsyncLocalStorage } from "node:async_hooks";
 import Anthropic from "npm:@anthropic-ai/sdk@1.16.0";
 import { zodOutputFormat } from "npm:@anthropic-ai/sdk@1.16.0/helpers/zod";
 import { z } from "npm:zod@4.6.7";
 
-const db = createClient(
+const raw = createClient(
   Deno.env.get("SUPABASE_URL")!,
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
   { auth: { persistSession: false } },
 );
-const SPACE_CODE = Deno.env.get("SPACE_CODE") ?? "";
+
+// Whose library a request works on. Set once per request; background work started from it keeps it.
+const spaceStore = new AsyncLocalStorage<string>();
+const currentSpace = () => spaceStore.getStore() ?? "main";
+
+// Codes per person from the secrets: SPACE_CODES="tobias:code1,anna:code2" (or the older single SPACE_CODE).
+const SPACES: { name: string; code: string }[] = [
+  ...(Deno.env.get("SPACE_CODES") ?? "").split(",").map((p) => {
+    const at = p.indexOf(":");
+    return { name: p.slice(0, at).trim().toLowerCase(), code: p.slice(at + 1).trim() };
+  }).filter((x) => /^[a-z0-9_-]{1,32}$/.test(x.name) && x.code.length >= 8),
+  ...(Deno.env.get("SPACE_CODE") ? [{ name: "main", code: Deno.env.get("SPACE_CODE")! }] : []),
+];
+function spaceFor(code: string) {
+  let found: string | null = null;
+  for (const s of SPACES) if (safeEqual(code, s.code)) found = s.name; // check every code, so timing says nothing
+  return found;
+}
+
+// Every table query goes through here and only ever sees the current person's rows.
+// deno-lint-ignore no-explicit-any
+type Rows = any;
+const withSpace = (rows: Rows) => (Array.isArray(rows) ? rows.map((r) => ({ ...r, space: currentSpace() })) : { ...rows, space: currentSpace() });
+const db = {
+  storage: raw.storage,
+  from(table: string) {
+    const q = raw.from(table);
+    const space = currentSpace();
+    return {
+      select: <Q extends string = "*">(columns?: Q, opts?: { count?: "exact" | "planned" | "estimated"; head?: boolean }) => q.select<Q>(columns, opts).eq("space", space),
+      insert: (rows: Rows) => q.insert(withSpace(rows)),
+      upsert: (rows: Rows, opts?: { onConflict?: string }) => q.upsert(withSpace(rows), opts),
+      update: (values: Rows) => q.update(values).eq("space", space),
+      delete: () => q.delete().eq("space", space),
+    };
+  },
+};
 const anthropic = Deno.env.get("ANTHROPIC_API_KEY") ? new Anthropic() : null;
 const MODEL = "claude-haiku-5-5";
 
@@ -101,7 +140,7 @@ async function setUsageLimit(b: { daily_usd?: unknown }) {
   if (!isFinite(v) || v < 0 || v > 100) throw new Error("Please enter an amount between 0 and 100.");
   const row = await tasteRow();
   const prefs = { ...row.prefs, limits: { daily_usd: Math.round(v * 100) / 100 } };
-  const { error } = await db.from("taste").upsert({ id: "main", prefs, updated_at: new Date().toISOString() });
+  const { error } = await db.from("taste").upsert({ id: currentSpace(), prefs, updated_at: new Date().toISOString() });
   if (error) throw error;
   return await getUsage();
 }
@@ -134,20 +173,26 @@ type Folder = { id: string; name: string; parent_id: string | null };
 // ---------------------------------------------------------------------------
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
-  if (!SPACE_CODE) return json({ error: "SPACE_CODE secret is not set on the server" }, 500);
+  if (!SPACES.length) return json({ error: "SPACE_CODES secret is not set on the server" }, 500);
 
   const path = new URL(req.url).pathname.replace(/^.*?\/api(?=\/|$)/, "").replace(/\/+$/, "") || "/";
   const parts = path.split("/").filter(Boolean);
 
   // Claude connector (MCP). The space code is part of the URL.
   if (parts[0] === "mcp") {
-    if (!safeEqual(decodeURIComponent(parts[1] ?? ""), SPACE_CODE)) return json({ error: "Wrong space code" }, 401);
-    return await handleMcp(req);
+    const mcpSpace = spaceFor(decodeURIComponent(parts[1] ?? ""));
+    if (!mcpSpace) return json({ error: "Wrong space code" }, 401);
+    return await spaceStore.run(mcpSpace, () => handleMcp(req));
   }
 
-  if (!safeEqual(req.headers.get("x-space-code") ?? "", SPACE_CODE)) return json({ error: "Wrong space code" }, 401);
+  const space = spaceFor(req.headers.get("x-space-code") ?? "");
+  if (!space) return json({ error: "Wrong space code" }, 401);
   const body = ["POST", "PATCH"].includes(req.method) ? await req.json().catch(() => ({})) : {};
+  return await spaceStore.run(space, () => route(req, path, parts, body));
+});
 
+// deno-lint-ignore no-explicit-any
+async function route(req: Request, path: string, parts: string[], body: any): Promise<Response> {
   try {
     if (req.method === "GET" && path === "/library") return json(await getLibrary());
     if (req.method === "POST" && path === "/queue/scrape") return json(await queueScrape());
@@ -191,12 +236,39 @@ Deno.serve(async (req) => {
     console.error(e);
     return json({ error: e instanceof Error ? e.message : String(e) }, 400);
   }
-});
+}
 
 // ---------------------------------------------------------------------------
 // Library, folders, items
 // ---------------------------------------------------------------------------
+// A new person's library starts with these topics and categories (once; delete what you don't need).
+const STARTER: [string, string | null, string[]][] = [
+  ["Cooking", "cook", ["Austrian & Alpine", "Italian & Mediterranean", "Asian", "Curries & Noodles", "Seafood & Fish", "Meat & Poultry", "Salads & Veg", "Snacks & Sides", "Baking & Sweets"]],
+  ["Travel & Places", "travel", ["Argentina", "Vienna"]],
+  ["Events", "events", []],
+  ["AI & Tech", "ai", []],
+  ["Home & Interior", "home", []],
+  ["Sport & Outdoors", "sport", ["Cycling", "Hiking", "Training"]],
+  ["Work & Business", "work", []],
+  ["Culture", "culture", ["Music", "Art & Film"]],
+  ["Style & Grooming", "style", []],
+];
+async function ensureStarter() {
+  const row = await tasteRow();
+  if ((row.prefs as { seeded?: boolean }).seeded) return;
+  const { count } = await db.from("folders").select("id", { count: "exact", head: true });
+  if (!count) {
+    for (const [k, [name, icon, subs]] of STARTER.entries()) {
+      const { data: top, error } = await db.from("folders").insert({ name, icon, position: k + 1 }).select().single();
+      if (error) throw error;
+      if (subs.length) await db.from("folders").insert(subs.map((n) => ({ name: n, parent_id: top.id })));
+    }
+  }
+  await db.from("taste").upsert({ id: currentSpace(), prefs: { ...row.prefs, seeded: true }, updated_at: new Date().toISOString() });
+}
+
 async function getLibrary() {
+  await ensureStarter();
   const [folders, items, asks] = await Promise.all([
     db.from("folders").select("*").order("name"),
     db.from("items").select("*").order("created_at", { ascending: false }),
@@ -204,7 +276,7 @@ async function getLibrary() {
   ]);
   if (folders.error) throw folders.error;
   if (items.error) throw items.error;
-  return { folders: folders.data, items: items.data, asks: asks.data ?? [], ai: anthropic ? "claude-api" : "claude-app" };
+  return { folders: folders.data, items: items.data, asks: asks.data ?? [], ai: anthropic ? "claude-api" : "claude-app", space: currentSpace() };
 }
 
 async function allFolders(): Promise<Folder[]> {
@@ -926,7 +998,7 @@ const WEIGHTS = { saved: 4, library: 4, commented: 3, searched: 2, liked: 1.5, f
 const likeScore = (n: number) => (n > 0 ? WEIGHTS.liked * 2 * Math.log2(1 + n) : 0);
 
 async function tasteRow(): Promise<TasteRow> {
-  const { data } = await db.from("taste").select("*").eq("id", "main").maybeSingle();
+  const { data } = await db.from("taste").select("*").eq("id", currentSpace()).maybeSingle();
   return {
     creators: arr(data?.creators) as Signal[], topics: strs(data?.topics, 200), searches: strs(data?.searches, 200),
     prefs: (data?.prefs ?? {}) as TasteRow["prefs"], imported_at: data?.imported_at ?? null,
@@ -1031,7 +1103,7 @@ async function importTaste(b: { creators?: unknown[]; topics?: unknown[]; search
   const searches = [...new Set(strs(b.searches, 500).map((t) => t.slice(0, 120)))].slice(0, 200);
   const existing = await tasteRow();
   const { error } = await db.from("taste").upsert({
-    id: "main", creators, topics, searches, prefs: existing.prefs, imported_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    id: currentSpace(), creators, topics, searches, prefs: existing.prefs, imported_at: new Date().toISOString(), updated_at: new Date().toISOString(),
   });
   if (error) throw error;
   return { creators: creators.length, topics: topics.length, searches: searches.length };
@@ -1045,7 +1117,7 @@ async function setCreatorPref(b: { u?: string; pinned?: boolean; hidden?: boolea
   if (typeof b.pinned === "boolean") { b.pinned ? pinned.add(u) : pinned.delete(u); if (b.pinned) hidden.delete(u); }
   if (typeof b.hidden === "boolean") { b.hidden ? hidden.add(u) : hidden.delete(u); if (b.hidden) pinned.delete(u); }
   const { error } = await db.from("taste").upsert({
-    id: "main", creators: row.creators, topics: row.topics, searches: row.searches,
+    id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
     prefs: { ...row.prefs, pinned: [...pinned], hidden: [...hidden] }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
   });
   if (error) throw error;
@@ -1088,7 +1160,7 @@ async function setEventPrefs(b: Item) {
   if ("sources" in b) next.sources = [...new Set(strs(b.sources, 80).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))];
   if ("hashtags" in b) next.hashtags = [...new Set(strs(b.hashtags, 40).map((t) => t.toLowerCase().replace(/^#/, "").replace(/[^\p{L}\p{N}_]/gu, "")).filter(Boolean))];
   const { error } = await db.from("taste").upsert({
-    id: "main", creators: row.creators, topics: row.topics, searches: row.searches,
+    id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
     prefs: { ...row.prefs, events: next }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
   });
   if (error) throw error;
