@@ -381,7 +381,7 @@
         folder && !isEventsTopic(folder) ? h('button', { class: 'icon-btn', 'aria-label': 'Options for ' + folder.name, onclick: () => folderMenu(folder) }, icon('more')) : null,
         inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
         h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear'))),
-      h('div', { class: 'search' }, icon('search'), searchInput));
+      isFeeds ? null : h('div', { class: 'search' }, icon('search'), searchInput));
 
     const onPath = new Set(folder ? pathOf(folder.id).map((f) => f.id) : isPlaces && top ? [top.id] : []);
     const active = isFeeds ? 'feeds' : isEvents ? 'events' : isTaste ? 'taste' : isInbox ? 'inbox' : folder ? folder.id : isPlaces && top ? top.id : 'home';
@@ -1851,7 +1851,7 @@
   function feedTopicIcon(t) { const m = ICON_GUESS.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; }
   function renderFeeds(list) {
     const feeds = (taste && taste.feeds) || [];
-    list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Your own feeds: the accounts you follow, per topic and city – no algorithm. Tap one to read it in Instagram Focus (Safari); the lists are kept here. On a trip, switch the city in Focus.'));
+    list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Your own feeds: the newest posts of the accounts you chose, per topic and city – no algorithm.'));
     if (taste && !Array.isArray(taste.feeds)) {
       list.append(h('div', { class: 'empty' }, h('strong', { text: 'Server update needed' }),
         'Your feeds are already prepared, but your server still runs the old code and does not send them. On the setup page (library/setup.html) tap “Copy server code”, paste it into the Supabase function “api” and deploy – then reload.'));
