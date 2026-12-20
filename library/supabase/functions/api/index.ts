@@ -512,7 +512,7 @@ async function importEntries(b: { entries?: ImportEntry[] }) {
     seen.add(key);
     let folderId: string | null = null;
     const col = (e.collection ?? "").trim();
-    const preset = e.folder ? findFolder(folders, e.folder) : null;
+    const preset = e.folder ? findFolder(folders, e.folder) ?? await ensureFolderPath(folders, e.folder) : null; // creates e.g. Travel & Places › Japan
     if (preset) folderId = preset.id;
     else if (col) {
       if (!folderFor.has(col)) folderFor.set(col, (folderForCollection(folders, col) ?? await ensureFolderPath(folders, col))?.id ?? null);
