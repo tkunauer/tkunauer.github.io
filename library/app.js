@@ -395,7 +395,7 @@
     function renderList() {
       list.textContent = '';
       if (isPlaces) return renderPlaces(list, r.id);
-      if (isFeeds) return renderFeeds(list);
+      if (isFeeds) return r.id ? renderFeedRead(list, r.id) : renderFeeds(list);
       if (query.trim()) return renderSearch(list, query.trim(), isEvents ? null : top, renderList);
       if (isInbox) return renderUnsorted(list, renderList);
       if (isTaste) return renderTaste(list);
@@ -1865,14 +1865,60 @@
       .forEach((f) => { const k = f.city || 'Everywhere'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(f); });
     groups.forEach((fs, city) => {
       list.append(h('div', { class: 'section-title' }, h('span', null, line('pin'), ' ' + city)));
-      list.append(h('div', { class: 'feed-tiles' }, fs.map((f) => h('a', { class: 'feed-tile', href: focusFeedHref(f), target: '_blank', rel: 'noopener' },
+      list.append(h('div', { class: 'feed-tiles' }, fs.map((f) => h('a', { class: 'feed-tile', href: '#/feeds/' + encodeURIComponent(f.topic + '@' + (f.city || '')) },
         h('span', { class: 'feed-ico' }, line(feedTopicIcon(f.topic))),
         h('span', { class: 'feed-name' }, h('strong', { text: f.topic }), h('span', { text: f.users.length + (f.users.length === 1 ? ' account' : ' accounts') })),
-        h('span', { class: 'feed-open', text: 'Open ›' })))));
+        h('span', { class: 'feed-open', text: 'Read ›' })))));
     });
     list.append(h('div', { class: 'section-title' }, 'Edit the lists'));
     feeds.forEach((f) => list.append(feedCard(f)));
     list.append(newFeedForm());
+  }
+
+  // Read a feed right here: the server fetches the newest posts through Instagram's official API.
+  function renderFeedRead(list, key) {
+    const at = key.lastIndexOf('@');
+    const topic = at >= 0 ? key.slice(0, at) : key, city = at >= 0 ? key.slice(at + 1) : '';
+    const feeds = ((taste && taste.feeds) || []).filter((f) => f.topic === topic && (!city ? !f.city : String(f.city || '').toLowerCase() === city.toLowerCase()));
+    const users = [...new Set(feeds.flatMap((f) => f.users))];
+    const f0 = { topic, city: city || null, users };
+    list.append(h('div', { class: 'feed-head' },
+      h('a', { class: 'loose', href: '#/feeds' }, icon('back'), h('span', { text: 'All feeds' })),
+      h('a', { class: 'feed-focus', href: focusFeedHref(f0), target: '_blank', rel: 'noopener', text: 'In Focus ↗' })));
+    list.append(h('div', { class: 'section-title' }, h('span', null, line(feedTopicIcon(topic)), ' ' + topic + (city ? ' · ' + city : ''))));
+    const status = h('p', { class: 'hint', text: users.length ? 'Loading ' + users.length + ' accounts…' : 'No accounts in this feed yet.' });
+    const posts = h('div', { class: 'feed-posts' });
+    const miss = h('div');
+    list.append(status, posts, miss);
+    if (!users.length) return;
+    const since = Date.now() - 21 * 86400000;
+    const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h' : Math.round(hh / 24) + ' d'; };
+    const startHash = location.hash;
+    (async () => {
+      for (let round = 0; round < 8; round++) {
+        let res;
+        try { res = await api('POST', '/feed', { users }); }
+        catch (e) { status.textContent = 'Couldn’t load the feed: ' + e.message; return; }
+        if (location.hash !== startHash) return;
+        if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
+        const ps = (res.posts || []).filter((x) => x.at >= since);
+        posts.textContent = '';
+        ps.forEach((x) => posts.append(h('a', { class: 'feed-post', href: igHref(x.permalink), target: '_blank', rel: 'noopener' },
+          h('div', { class: 'feed-post-head' }, h('strong', { text: '@' + x.u }), h('span', { text: ago(x.at) + (x.video ? ' · video' : '') })),
+          x.img ? h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
+            : x.video ? h('video', { src: x.video + '#t=0.1', muted: true, playsinline: true, preload: 'metadata' }) : null,
+          x.text ? h('p', { text: x.text.length > 280 ? x.text.slice(0, 280) + '…' : x.text }) : null)));
+        status.textContent = users.length + ' accounts · newest first · last 21 days' + (res.pending ? ' · ' + res.pending + ' still loading' : '') + (res.slowed ? ' · Instagram asked to slow down, more later' : '');
+        if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing new' }), 'No posts in the last 21 days.'));
+        miss.textContent = '';
+        if ((res.missing || []).length) {
+          miss.append(h('div', { class: 'section-title' }, 'Can’t be read – private or not a professional account'));
+          miss.append(h('div', { class: 'chips' }, res.missing.map((m) => h('a', { class: 'chip', href: igHref('https://www.instagram.com/' + m.u + '/'), target: '_blank', rel: 'noopener', title: m.reason, text: '@' + m.u }))));
+        }
+        if (!res.pending || res.slowed) return;
+        await new Promise((ok) => setTimeout(ok, 1500));
+      }
+    })();
   }
 
   function renderTaste(list) {

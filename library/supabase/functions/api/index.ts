@@ -189,6 +189,9 @@ Deno.serve(async (req) => {
     return await spaceStore.run(mcpSpace, () => handleMcp(req));
   }
 
+  // Health check of the Instagram connection: says only whether it works, never any data.
+  if (req.method === "GET" && path === "/ig-check") return json(await igCheck());
+
   const space = spaceFor(req.headers.get("x-space-code") ?? "");
   if (!space) return json({ error: "Wrong space code" }, 401);
   const body = ["POST", "PATCH"].includes(req.method) ? await req.json().catch(() => ({})) : {};
@@ -215,6 +218,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
     if (req.method === "POST" && path === "/events/save") return json(await saveEvent(body), 201);
     if (req.method === "PATCH" && path === "/events/prefs") return json(await setEventPrefs(body));
     if (req.method === "PATCH" && path === "/feeds") return json(await setFeed(body));
+    if (req.method === "POST" && path === "/feed") return json(await readFeed(body));
     if (parts[0] === "interests") {
       if (req.method === "POST" && parts.length === 1) return json(await createInterest(body), 201);
       if (req.method === "POST" && parts[2] === "more") return json(await moreIdeas(parts[1]));
@@ -1718,4 +1722,125 @@ async function handleMcp(req: Request) {
   }
   if (!replies.length) return new Response(null, { status: 202, headers: CORS });
   return json(Array.isArray(msg) ? replies : replies[0]);
+}
+
+
+// ---------------------------------------------------------------------------
+// Feeds from Instagram's official API ("Business Discovery"): with the page token in IG_TOKEN
+// our own professional account may read the public posts of other professional accounts.
+// Answers are kept in ig_cache (shared, public data) for a few hours, so Instagram is asked rarely.
+// ---------------------------------------------------------------------------
+const GRAPH = "https://graph.facebook.com/v23.0";
+const IG_TTL_MS = 3 * 3600 * 1000;
+const IG_FETCH_CAP = 20; // new accounts per request – Instagram allows about 200 calls an hour
+const IG_DAYS = 30;
+type IgPost = { u: string; code: string; permalink: string; at: number; img: string | null; video: string | null; reel: boolean; text: string };
+let igAcct: { id: string; token: string } | null = null;
+
+async function graph(path: string, token: string) {
+  const res = await fetch(GRAPH + path + (path.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(token));
+  // deno-lint-ignore no-explicit-any
+  const body: any = await res.json().catch(() => ({}));
+  if (!res.ok || body.error) {
+    const e = body.error ?? {};
+    const err = new Error(String(e.error_user_msg || e.message || "HTTP " + res.status).slice(0, 200)) as Error & { code?: number; sub?: number };
+    err.code = e.code; err.sub = e.error_subcode;
+    throw err;
+  }
+  return body;
+}
+
+// Find our own Instagram account (and the page token) from IG_TOKEN – a page token or a user token both work.
+async function igAccount() {
+  if (igAcct) return igAcct;
+  const token = Deno.env.get("IG_TOKEN")?.trim();
+  if (!token) throw new Error("IG_TOKEN is not set on the server");
+  try {
+    const me = await graph("/me?fields=instagram_business_account", token);
+    if (me.instagram_business_account?.id) return (igAcct = { id: me.instagram_business_account.id, token });
+  } catch (_) { /* a user token: look through its pages below */ }
+  const pages = await graph("/me/accounts?fields=access_token,instagram_business_account&limit=50", token);
+  // deno-lint-ignore no-explicit-any
+  const page = (pages.data ?? []).find((p: any) => p.instagram_business_account?.id);
+  if (!page) throw new Error("No Instagram professional account is linked to the Facebook page of this token");
+  return (igAcct = { id: page.instagram_business_account.id, token: page.access_token || token });
+}
+
+async function igCheck() {
+  if (!Deno.env.get("IG_TOKEN")) return { configured: false, ok: false };
+  try {
+    const a = await igAccount();
+    const me = await graph(`/${a.id}?fields=username`, a.token);
+    return { configured: true, ok: true, account: me.username ? "found" : "unknown" };
+  } catch (e) {
+    return { configured: true, ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+const codeOf = (url: string) => (url.match(/\/(?:p|reel|tv)\/([^/?#]+)/) || [])[1] || "";
+async function discover(u: string): Promise<IgPost[]> {
+  const a = await igAccount();
+  const fields = `business_discovery.username(${u}){media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,children.limit(1){media_type,media_url}}}`;
+  const r = await graph(`/${a.id}?fields=${encodeURIComponent(fields)}`, a.token);
+  // deno-lint-ignore no-explicit-any
+  const media: any[] = r.business_discovery?.media?.data ?? [];
+  const since = Date.now() - IG_DAYS * 86400000;
+  return media.map((m) => {
+    const first = m.children?.data?.[0];
+    const isVid = m.media_type === "VIDEO";
+    const img = !isVid ? (m.media_url || (first?.media_type !== "VIDEO" ? first?.media_url : null) || null) : null;
+    return {
+      u, code: codeOf(m.permalink || ""), permalink: m.permalink || "", at: Date.parse(m.timestamp) || 0,
+      img, video: isVid ? (m.media_url || null) : (first?.media_type === "VIDEO" && !img ? first.media_url : null),
+      reel: m.media_product_type === "REELS", text: String(m.caption || "").slice(0, 600),
+    };
+  }).filter((p) => p.permalink && p.at >= since);
+}
+
+function igReason(e: unknown) {
+  const err = e as Error & { code?: number; sub?: number };
+  if (err.code === 110 || err.sub === 2207013 || /cannot be found|invalid user id|not.*business/i.test(err.message)) return "private, renamed or not a professional account";
+  if ([4, 17, 32, 613].includes(err.code ?? 0) || err.sub === 2207051) return "rate";
+  if (err.code === 190 || err.code === 10 || err.code === 200) return "token";
+  return err.message || "unknown error";
+}
+
+async function readFeed(b: Item) {
+  const users = [...new Set(strs(b.users, 200).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 150);
+  if (!Deno.env.get("IG_TOKEN")) return { configured: false, posts: [], missing: [], pending: 0 };
+  const { data: rows, error } = await raw.from("ig_cache").select("username, at, posts, error").in("username", users);
+  if (error) throw error;
+  // deno-lint-ignore no-explicit-any
+  const cache = new Map<string, any>((rows ?? []).map((r: any) => [r.username, r]));
+  const fresh = (u: string) => { const c = cache.get(u); return c && Date.now() - Date.parse(c.at) < IG_TTL_MS; };
+  const todo = users.filter((u) => !fresh(u)).sort((x, y) => (Date.parse(cache.get(x)?.at ?? 0) || 0) - (Date.parse(cache.get(y)?.at ?? 0) || 0));
+  const now = todo.slice(0, IG_FETCH_CAP);
+  let stop = "";
+  for (let i = 0; i < now.length && !stop; i += 4) {
+    await Promise.all(now.slice(i, i + 4).map(async (u) => {
+      try {
+        const posts = await discover(u);
+        const row = { username: u, at: new Date().toISOString(), posts, error: null };
+        cache.set(u, row);
+        await raw.from("ig_cache").upsert(row);
+      } catch (e) {
+        const why = igReason(e);
+        if (why === "rate" || why === "token") { stop = why; return; }
+        const row = { username: u, at: new Date().toISOString(), posts: cache.get(u)?.posts ?? [], error: why };
+        cache.set(u, row);
+        await raw.from("ig_cache").upsert(row);
+      }
+    }));
+  }
+  if (stop === "token") { igAcct = null; throw new Error("The Instagram key (IG_TOKEN) no longer works – make a new one and save it in Supabase"); }
+  const posts: IgPost[] = [];
+  const missing: { u: string; reason: string }[] = [];
+  for (const u of users) {
+    const c = cache.get(u);
+    if (!c) continue;
+    posts.push(...(c.posts ?? []));
+    if (c.error) missing.push({ u, reason: c.error });
+  }
+  posts.sort((x, y) => y.at - x.at);
+  return { configured: true, posts, missing, pending: users.filter((u) => !cache.has(u)).length, slowed: stop === "rate" };
 }

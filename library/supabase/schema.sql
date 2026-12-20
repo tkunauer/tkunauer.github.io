@@ -119,6 +119,15 @@ alter table public.interests enable row level security;
 alter table public.event_finds enable row level security;
 alter table public.usage_log enable row level security;
 
+-- Newest posts of Instagram professional accounts (public data, shared by all spaces), kept a few hours.
+create table if not exists ig_cache (
+  username text primary key,
+  at timestamptz not null default now(),
+  posts jsonb not null default '[]',
+  error text
+);
+alter table ig_cache enable row level security; -- only the server (service role) reads it
+
 -- Newer Supabase projects no longer grant table access automatically: let the server function in.
 grant usage on schema public to service_role;
 grant select, insert, update, delete on all tables in schema public to service_role;
