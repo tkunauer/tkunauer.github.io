@@ -880,10 +880,10 @@
   function loadLeaflet() {
     if (window.L) return Promise.resolve();
     if (leafletReady) return leafletReady;
-    const base = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/';
-    document.head.append(h('link', { rel: 'stylesheet', href: base + 'leaflet.min.css' }));
+    const base = 'vendor/leaflet/'; // Leaflet 1.9.4, kept here so the map doesn't depend on another server
+    document.head.append(h('link', { rel: 'stylesheet', href: base + 'leaflet.css' }));
     leafletReady = new Promise((ok, fail) => {
-      const s = h('script', { src: base + 'leaflet.min.js' });
+      const s = h('script', { src: base + 'leaflet.js' });
       s.onload = ok; s.onerror = () => { leafletReady = null; fail(new Error('The map couldn’t load – check the connection.')); };
       document.head.append(s);
     });
@@ -947,7 +947,7 @@
     list.append(filters, box, info);
     try { list.append(mapActions(rerender)); } catch (e) { console.error(e); }
 
-    Promise.all([loadLeaflet(), loadPlaces().catch((e) => { toast(e.message); return (mapPlaces = []); })]).then(async () => {
+    Promise.all([loadLeaflet(), loadPlaces().catch((e) => { toast(/not found/i.test(e.message) ? 'Places need the new server code – copy it again in Setup' : e.message); return (mapPlaces = []); })]).then(async () => {
       if (!box.isConnected) return;
       const L = window.L;
       const all = mapPlaces || [];
