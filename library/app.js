@@ -2470,6 +2470,8 @@
   }
 
   // Read a feed right here: the server fetches the newest posts through Instagram's official API.
+  const FEED_CACHE_KEY = 'library-feeds-kept';
+  const agoShort = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
   function renderFeedRead(list, key) {
     const at = key.lastIndexOf('@');
     const topic = at >= 0 ? key.slice(0, at) : key, city = at >= 0 ? key.slice(at + 1) : '';
@@ -2546,21 +2548,50 @@
       if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing here' }), kind === 'all' ? 'No posts in the last 21 days.' : 'Nothing of this kind right now.'));
       if (hiddenN) posts.append(h('button', { type: 'button', class: 'feed-hidden', text: showHidden ? 'Hide the ' + hiddenN + ' posts that don’t fit ' + topic : hiddenN + ' posts didn’t fit ' + topic + ' – show them', onclick: () => { showHidden = !showHidden; draw(); } }));
     };
-    (async () => {
-      for (let round = 0; round < 8; round++) {
-        let res;
-        try { res = await api('POST', '/feed', { users, topic, city }); }
-        catch (e) { status.textContent = 'Couldn’t load the feed: ' + e.message; return; }
-        if (location.hash !== startHash) return;
-        if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
-        lastRes = res;
-        draw();
+    // The feed is kept on this device: it shows at once, and is refreshed quietly at most every 30 minutes.
+    // New posts don't push the page around – a button at the top shows them when you want.
+    const cacheKey = key.toLowerCase();
+    const all = store.get(FEED_CACHE_KEY, {});
+    const kept = all[cacheKey];
+    const sameUsers = kept && kept.users === users.join(',');
+    const stamp = () => { if (lastAt) status.append(h('span', { class: 'feed-age', text: ' · updated ' + agoShort(lastAt) })); };
+    let lastAt = 0;
+    const remember = (res) => {
+      const c = store.get(FEED_CACHE_KEY, {});
+      c[cacheKey] = { at: Date.now(), users: users.join(','), res: { ...res, posts: (res.posts || []).filter((x) => x.at >= since).slice(0, 60) } };
+      const keys = Object.keys(c).sort((a, b) => c[b].at - c[a].at); keys.slice(8).forEach((k) => delete c[k]);
+      store.set(FEED_CACHE_KEY, c);
+    };
+    const showMissing = (res) => {
         miss.textContent = '';
         if ((res.missing || []).length) {
           miss.append(h('div', { class: 'section-title' }, 'Can’t be read – private or not a professional account'));
           miss.append(h('div', { class: 'chips' }, res.missing.map((m) => h('span', { class: 'chip miss-chip' },
             h('a', { href: igHref('https://www.instagram.com/' + m.u + '/'), target: '_blank', rel: 'noopener', title: m.reason, text: '@' + m.u }),
             h('button', { type: 'button', class: 'feed-x', 'aria-label': 'Remove @' + m.u + ' from this feed', text: '✕', onclick: async () => { try { await editUser(m.u, false); } catch (err) { toast(err.message); } } })))));
+        }
+    };
+    const fresh = h('button', { type: 'button', class: 'feed-new', hidden: true });
+    list.insertBefore(fresh, chipsBox);
+    // Show what's kept right away (minus accounts you removed since); accounts you added come with the refresh.
+    if (kept) { const on = new Set(users); lastRes = { ...kept.res, posts: (kept.res.posts || []).filter((x) => on.has(x.u)) }; lastAt = kept.at; draw(); stamp(); showMissing(kept.res); }
+    if (sameUsers && Date.now() - kept.at < 30 * 60000) return;
+    (async () => {
+      for (let round = 0; round < 8; round++) {
+        let res;
+        try { res = await api('POST', '/feed', { users, topic, city }); }
+        catch (e) { if (!lastRes) status.textContent = 'Couldn’t load the feed: ' + e.message; return; }
+        if (location.hash !== startHash) return;
+        if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
+        remember(res);
+        if (!lastRes || !lastRes.posts.length) { lastRes = res; lastAt = Date.now(); draw(); stamp(); showMissing(res); }
+        else {
+          // Already showing the kept feed: offer the new posts instead of redrawing under your finger.
+          const seen = new Set(lastRes.posts.map((x) => x.permalink));
+          const n = (res.posts || []).filter((x) => x.at >= since && !seen.has(x.permalink)).length;
+          const next = res;
+          if (n) { fresh.hidden = false; fresh.textContent = '↑ ' + n + (n === 1 ? ' new post' : ' new posts') + ' – show'; fresh.onclick = () => { lastRes = next; lastAt = Date.now(); fresh.hidden = true; draw(); stamp(); showMissing(next); window.scrollTo({ top: 0, behavior: 'smooth' }); }; }
+          else { lastRes = { ...next, posts: lastRes.posts.map((x) => (next.posts || []).find((y) => y.permalink === x.permalink) || x) }; lastAt = Date.now(); }
         }
         if (!res.pending || res.slowed) return;
         await new Promise((ok) => setTimeout(ok, 1500));

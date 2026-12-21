@@ -660,3 +660,5 @@ button.fp-ph { width: 100%; border: 0; padding: 0; cursor: pointer; font: inheri
 .fp-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; border-radius: 50%; border: 0; background: rgba(255,255,255,.85); color: #1d1b19; font-size: 22px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0 0 3px; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
 .fp-nav.prev { left: 8px; } .fp-nav.next { right: 8px; }
 .fp-nav[hidden] { display: none; }
+.feed-new { display: block; margin: 0 auto 10px; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 600; font-size: 14px; padding: 8px 16px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.15); position: sticky; top: 70px; z-index: 5; }
+.feed-new[hidden] { display: none; }
