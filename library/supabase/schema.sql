@@ -180,3 +180,6 @@ create table if not exists public.map_places (
 create index if not exists map_places_space_city_idx on public.map_places(space, city);
 alter table public.map_places enable row level security;
 grant all on public.map_places to service_role;
+
+-- Newest post date (for "posted recently") and the last 12 captions (to judge what an account posts about).
+alter table public.ig_cache add column if not exists last_at timestamptz, add column if not exists sample jsonb;
