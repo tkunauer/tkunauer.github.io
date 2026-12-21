@@ -887,6 +887,7 @@
   let leafletReady = null;
   let liveMap = null;
   const GEO_KEY = 'library-geo';
+  const geoTried = new Set();
 
   function loadLeaflet() {
     if (window.L) return Promise.resolve();
@@ -1042,21 +1043,28 @@
       info.textContent = here.length
         ? placed.length + (placed.length === 1 ? ' place' : ' places') + ' on the map' + (missing ? ' · ' + missing + ' without an address' : '')
         : 'No places in ' + mapState.city + ' yet. Let Claude research the city, or import your Google Maps lists.';
-      if (missing) info.append(' ', h('button', { class: 'linkish', type: 'button', text: 'Find them', onclick: async (e) => {
-        e.target.disabled = true;
+      // Places without coordinates are looked up on their own (OpenStreetMap, one a second), once per city and visit.
+      const findMissing = async (btn) => {
+        if (btn) btn.disabled = true;
         const fixed = [];
         for (const p of shown.filter((x) => x.lat == null)) {
-          info.firstChild.textContent = 'Looking up ' + p.name + '…';
+          if (!info.isConnected) return;
+          info.firstChild.textContent = 'Putting ' + p.name + ' on the map…';
           const g = (p.address && await geocode(p.address)) || await geocode([p.name, p.area, p.city].filter(Boolean).join(', '));
           if (g) fixed.push({ ...p, category: p.cat, why: p.note, lat: g.lat, lng: g.lng });
         }
         if (fixed.length) {
           const byCity = new Map(); fixed.forEach((p) => { if (!byCity.has(p.city)) byCity.set(p.city, []); byCity.get(p.city).push(p); });
-          for (const [city, ps] of byCity) await api('POST', '/places/import', { city, places: ps });
-          await loadPlaces(true);
+          try { for (const [c, ps] of byCity) await api('POST', '/places/import', { city: c, places: ps }); await loadPlaces(true); } catch (e) { toast(e.message); return; }
         }
-        toast(fixed.length + ' found'); rerender();
-      } }));
+        if (btn || fixed.length) toast(fixed.length + (fixed.length === 1 ? ' place' : ' places') + ' found');
+        if (info.isConnected && fixed.length) rerender();
+      };
+      if (missing) {
+        info.append(' ', h('button', { class: 'linkish', type: 'button', text: 'Find them', onclick: (e) => findMissing(e.target) }));
+        const tried = 'geo:' + mapState.city.toLowerCase() + ':' + missing;
+        if (!isDemo() && !geoTried.has(tried)) { geoTried.add(tried); findMissing(); }
+      }
       setTimeout(() => map.invalidateSize(), 50);
     }).catch((e) => { console.error(e); box.textContent = ''; box.append(h('div', { class: 'map-msg', text: 'The map couldn’t start: ' + (e && e.message || e) })); });
   }
@@ -1168,13 +1176,15 @@
       + 'Schreib eine kurze Zusammenfassung und gib am Ende genau einen ```json-Block in diesem Format aus:\n' + PLACE_JSON.replace('%SRC%', 'claude');
   }
   function instagramPrompt(city) {
-    const prefs = (eventsData && eventsData.prefs) || {};
-    // The event sources come as a list only for the current events city (other cities just report a count).
-    const evSources = sameCity(prefs.city, city) && Array.isArray(prefs.sources) ? prefs.sources : [];
-    const users = [...new Set([...((taste && taste.feeds) || []).filter((f) => f.city && sameCity(f.city, city)).flatMap((f) => f.users || []), ...evSources])];
+    // Feeds are per topic now (no city): take the accounts of the place-like feeds and the city's crews;
+    // Claude keeps only the ones that are a fixed place in this city. Places already on the map are left out.
+    const onMap = new Set((mapPlaces || []).filter((p) => p.instagram).map((p) => p.instagram));
+    const placeFeeds = ((taste && taste.feeds) || []).filter((f) => /restaurant|bar|food|essen|kunst|kultur|culture|art|musik|music|club/i.test(f.topic));
+    const crew = (mapCrews || []).find((c) => sameCity(c.name, city));
+    const users = [...new Set([...placeFeeds.flatMap((f) => f.users || []), ...((crew && crew.users) || [])])].filter((u) => !onMap.has(u));
     if (!users.length) return null;
-    return 'Hier sind Instagram-Accounts, denen ich in ' + city + ' folge:\n' + users.map((u) => '@' + u).join(' ') + '\n\n'
-      + 'Finde heraus, welche davon feste Orte sind (Restaurant, Bar, Café, Club, Galerie, Laden …). Such für jeden die Adresse und das Viertel heraus. '
+    return 'Hier sind Instagram-Accounts, denen ich folge – aus verschiedenen Städten:\n' + users.map((u) => '@' + u).join(' ') + '\n\n'
+      + 'Finde heraus, welche davon feste Orte in ' + city + ' sind (Restaurant, Bar, Café, Club, Galerie, Laden …) – alle anderen Städte lass weg. Such für jeden die Adresse und das Viertel heraus. '
       + 'Accounts ohne festen Ort (Creator, Magazine, Kollektive) lass weg. Erfinde nichts – wenn du einen Ort nicht sicher zuordnen kannst, lass ihn weg.\n\n'
       + 'Gib am Ende genau einen ```json-Block in diesem Format aus (instagram = der Handle aus meiner Liste, "sources" und "sites" leer lassen):\n' + PLACE_JSON.replace('%SRC%', 'instagram');
   }
@@ -1185,13 +1195,12 @@
 
   function mapActions(rerender) {
     const city = mapState.city;
-    const igp = instagramPrompt(city);
     return h('div', { class: 'panel map-actions' },
       h('h3', { text: 'Add places' }),
       h('button', { class: 'map-act', type: 'button', onclick: () => openInClaude(researchPrompt(city)) },
         h('span', { class: 'map-act-ico', text: '🔎' }), h('span', null, h('strong', { text: 'Research ' + city + ' in Claude' }),
           h('small', { text: 'Opens your Claude account with a prepared prompt – no API cost. Then copy the answer back here.' }))),
-      igp ? h('button', { class: 'map-act', type: 'button', onclick: () => openInClaude(igp) },
+      (taste && taste.feeds || []).length ? h('button', { class: 'map-act', type: 'button', onclick: () => { const pr = instagramPrompt(city); if (pr) openInClaude(pr); else toast('All your place accounts are already on the map'); } },
         h('span', { class: 'map-act-ico', text: '📸' }), h('span', null, h('strong', { text: 'Put my Instagram accounts on the map' }),
           h('small', { text: 'Claude finds the addresses of the places you follow in ' + city + '.' }))) : null,
       h('button', { class: 'map-act', type: 'button', onclick: () => openImport(rerender) },
