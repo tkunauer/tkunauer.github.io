@@ -124,7 +124,8 @@ create table if not exists ig_cache (
   username text primary key,
   at timestamptz not null default now(),
   posts jsonb not null default '[]',
-  error text
+  error text,
+  name text
 );
 alter table ig_cache enable row level security; -- only the server (service role) reads it
 

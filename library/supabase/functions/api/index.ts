@@ -1734,7 +1734,8 @@ const GRAPH = "https://graph.facebook.com/v23.0";
 const IG_TTL_MS = 3 * 3600 * 1000;
 const IG_FETCH_CAP = 20; // new accounts per request – Instagram allows about 200 calls an hour
 const IG_DAYS = 30;
-type IgPost = { u: string; code: string; permalink: string; at: number; img: string | null; video: string | null; reel: boolean; text: string };
+type IgPost = { u: string; code: string; permalink: string; at: number; img: string | null; video: string | null; reel: boolean; text: string;
+  cat?: string; sum?: string; when?: string | null; fit?: Record<string, boolean> };
 let igAcct: { id: string; token: string } | null = null;
 
 async function graph(path: string, token: string) {
@@ -1778,14 +1779,14 @@ async function igCheck() {
 }
 
 const codeOf = (url: string) => (url.match(/\/(?:p|reel|tv)\/([^/?#]+)/) || [])[1] || "";
-async function discover(u: string): Promise<IgPost[]> {
+async function discover(u: string): Promise<{ name: string; posts: IgPost[] }> {
   const a = await igAccount();
-  const fields = `business_discovery.username(${u}){media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,children.limit(1){media_type,media_url}}}`;
+  const fields = `business_discovery.username(${u}){name,media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,children.limit(1){media_type,media_url}}}`;
   const r = await graph(`/${a.id}?fields=${encodeURIComponent(fields)}`, a.token);
   // deno-lint-ignore no-explicit-any
   const media: any[] = r.business_discovery?.media?.data ?? [];
   const since = Date.now() - IG_DAYS * 86400000;
-  return media.map((m) => {
+  const posts = media.map((m) => {
     const first = m.children?.data?.[0];
     const isVid = m.media_type === "VIDEO";
     const img = !isVid ? (m.media_url || (first?.media_type !== "VIDEO" ? first?.media_url : null) || null) : null;
@@ -1795,6 +1796,7 @@ async function discover(u: string): Promise<IgPost[]> {
       reel: m.media_product_type === "REELS", text: String(m.caption || "").slice(0, 600),
     };
   }).filter((p) => p.permalink && p.at >= since);
+  return { name: String(r.business_discovery?.name ?? "").slice(0, 120), posts };
 }
 
 function igReason(e: unknown) {
@@ -1819,8 +1821,12 @@ async function readFeed(b: Item) {
   for (let i = 0; i < now.length && !stop; i += 4) {
     await Promise.all(now.slice(i, i + 4).map(async (u) => {
       try {
-        const posts = await discover(u);
-        const row = { username: u, at: new Date().toISOString(), posts, error: null };
+        const got = await discover(u);
+        // Keep what Claude already worked out about posts we had before.
+        // deno-lint-ignore no-explicit-any
+        const before = new Map<string, any>((cache.get(u)?.posts ?? []).map((p: IgPost) => [p.permalink, p]));
+        const posts = got.posts.map((p) => { const o = before.get(p.permalink); return o ? { ...p, cat: o.cat, sum: o.sum, when: o.when, fit: o.fit } : p; });
+        const row = { username: u, at: new Date().toISOString(), posts, error: null, name: got.name || null };
         cache.set(u, row);
         await raw.from("ig_cache").upsert(row);
       } catch (e) {
@@ -1842,5 +1848,69 @@ async function readFeed(b: Item) {
     if (c.error) missing.push({ u, reason: c.error });
   }
   posts.sort((x, y) => y.at - x.at);
-  return { configured: true, posts, missing, pending: users.filter((u) => !cache.has(u)).length, slowed: stop === "rate" };
+  const topic = str(b.topic, 60);
+  const sorted = topic ? await sortFeedPosts(topic, str(b.city, 80) ?? "", posts, cache) : false;
+  return { configured: true, posts, missing, pending: users.filter((u) => !cache.has(u)).length, slowed: stop === "rate", sorted };
+}
+
+// Claude reads each post once per feed topic: does it fit, what kind is it, a one-line summary and the date of an event.
+const POST_CATS = ["event", "popup", "opening", "food", "recipe", "art", "culture", "nightlife", "news", "travel", "tips", "promo", "other"] as const;
+const PostSort = z.object({ items: z.array(z.object({
+  i: z.number().int(),
+  fit: z.boolean(),
+  cat: z.enum(POST_CATS),
+  sum: z.string(),
+  when: z.string().nullable(),
+})) });
+const SORT_SYSTEM = `Du sortierst Instagram-Beiträge in thematische Feeds einer Person, die Instagram nur gezielt nutzt.
+Für jeden Beitrag:
+- fit: Passt er zum Thema des Feeds? Food/Essen: Restaurants, Lokale, Bars, Pop-ups, Märkte, Gerichte, Rezepte – nicht: allgemeine Nachrichten, Politik, reine Gewinnspiele. Art & Culture/Kunst: Ausstellungen, Vernissagen, Museen, Theater, Film, Musik, Literatur, Design – nicht: Politik- oder Wirtschaftsnachrichten. Events: Veranstaltungen, Partys, Konzerte, Clubnächte, Festivals, Termine – nicht: Rückblicke ohne neuen Termin, reine Werbung. News/Nachrichten: Nachrichten und Berichte aller Art passen. Bei anderen Themen entscheide sinngemäß. Werbung, Rabattcodes und Gewinnspiele passen nur, wenn sie wirklich zum Thema gehören. Im Zweifel passt es.
+- cat: event (Veranstaltung mit Termin), popup (Pop-up, Markt, einmalige Aktion), opening (Neueröffnung), food, recipe, art, culture, nightlife, news, travel, tips, promo (Werbung, Gewinnspiel, Rabatt), other.
+- sum: eine kurze Zeile auf Deutsch (höchstens 110 Zeichen), was man wissen muss – bei Terminen mit Tag, Uhrzeit und Ort.
+- when: Datum der Veranstaltung als JJJJ-MM-TT, wenn der Beitrag einen konkreten kommenden Termin nennt (Jahr aus dem Postdatum ableiten), sonst null.`;
+
+// deno-lint-ignore no-explicit-any
+async function sortFeedPosts(topic: string, city: string, posts: IgPost[], cache: Map<string, any>) {
+  const key = topic.toLowerCase();
+  const todo = posts.filter((p) => !(p.fit && key in p.fit)).slice(0, 90);
+  if (!todo.length) return true;
+  if (!anthropic) return false;
+  try { await checkBudget(); } catch { return false; }
+  const changed = new Set<string>();
+  const batches: IgPost[][] = [];
+  for (let i = 0; i < todo.length; i += 30) batches.push(todo.slice(i, i + 30));
+  await Promise.all(batches.map(async (batch) => {
+    try {
+      const response = await anthropic.messages.parse({
+        model: MODEL,
+        max_tokens: 6000,
+        output_config: { effort: "low", format: zodOutputFormat(PostSort) },
+        system: SORT_SYSTEM,
+        messages: [{ role: "user", content: `Feed-Thema: ${topic}${city ? ` (Stadt: ${city})` : ""}. Heute: ${viennaDate()}.\n\n` +
+          batch.map((p, n) => `[${n}] @${p.u}, gepostet ${new Date(p.at).toISOString().slice(0, 10)}${p.reel ? ", Reel" : ""}:\n${(p.text || "(kein Text)").slice(0, 700)}`).join("\n\n") }],
+      });
+      await track("feed-sort", response);
+      const out = response.parsed_output?.items ?? [];
+      for (const it of out) {
+        const p = batch[it.i];
+        if (!p) continue;
+        p.fit = { ...(p.fit ?? {}), [key]: it.fit };
+        p.cat = it.cat;
+        p.sum = it.sum.slice(0, 140);
+        p.when = it.when && /^\d{4}-\d{2}-\d{2}$/.test(it.when) ? it.when : null;
+        changed.add(p.u);
+      }
+    } catch (e) {
+      console.warn("feed sort failed", e);
+    }
+  }));
+  // Store it with the cached posts, so every post is read only once.
+  for (const u of changed) {
+    const row = cache.get(u);
+    if (!row) continue;
+    const byLink = new Map(posts.filter((p) => p.u === u).map((p) => [p.permalink, p]));
+    const merged = (row.posts ?? []).map((p: IgPost) => byLink.get(p.permalink) ?? p);
+    await raw.from("ig_cache").update({ posts: merged }).eq("username", u);
+  }
+  return true;
 }

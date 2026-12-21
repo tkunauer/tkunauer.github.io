@@ -1876,7 +1876,14 @@
   }
 
   // One post of a feed: who and when, the picture on its own, the caption below, clear actions.
-  function feedPostCard(x, topic, onRemove) {
+  function todayISO() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function dayLabel(iso) {
+    const d = new Date(iso + 'T12:00:00'); const t = new Date(todayISO() + 'T12:00:00');
+    const diff = Math.round((d - t) / 86400000);
+    const name = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    return diff === 0 ? 'Today · ' + name : diff === 1 ? 'Tomorrow · ' + name : name;
+  }
+  function feedPostCard(x, topic, onRemove, offTopic) {
     const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h ago' : Math.round(hh / 24) + (Math.round(hh / 24) === 1 ? ' day ago' : ' days ago'); };
     let hue = 0; for (const ch of x.u) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
     const open = igHref(x.permalink);
@@ -1889,10 +1896,14 @@
     const text = (x.text || '').trim();
     const cap = text ? h('p', { class: 'fp-text', text }) : null;
     const more = text.length > 220 ? h('button', { type: 'button', class: 'fp-more', text: 'more', onclick: () => { cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
-    return h('article', { class: 'fp-card' },
+    const whenTxt = x.when && x.when >= todayISO() ? new Date(x.when + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
+    return h('article', { class: 'fp-card' + (offTopic ? ' off' : '') },
       h('header', { class: 'fp-head' },
         h('span', { class: 'fp-ava', style: '--h:' + hue, text: (x.u.replace(/[^a-z0-9]/gi, '')[0] || '@').toUpperCase() }),
-        h('span', { class: 'fp-who' }, h('strong', { text: x.u }), h('small', { text: (x.reel ? 'Reel · ' : x.video ? 'Video · ' : '') + ago(x.at) }))),
+        h('span', { class: 'fp-who' }, h('strong', { text: x.u }), h('small', { text: (x.reel ? 'Reel · ' : x.video ? 'Video · ' : '') + ago(x.at) })),
+        whenTxt ? h('span', { class: 'fp-when', text: '📅 ' + whenTxt }) : null),
+      x.sum ? h('p', { class: 'fp-sum', text: x.sum }) : null,
+      offTopic ? h('p', { class: 'fp-off', text: 'Doesn’t fit ' + topic }) : null,
       media,
       text ? h('div', { class: 'fp-body' }, cap, more) : null,
       h('footer', { class: 'fp-actions' },
@@ -1932,26 +1943,60 @@
     const status = h('p', { class: 'hint', text: users.length ? 'Loading ' + users.length + ' accounts…' : 'No accounts in this feed yet.' });
     const posts = h('div', { class: 'feed-posts' });
     const miss = h('div');
-    list.append(status, posts, miss);
+    const chipsBox = h('div', { class: 'chips scroll feed-kinds' });
+    list.append(chipsBox, status, posts, miss);
     if (!users.length) return;
     const since = Date.now() - 21 * 86400000;
-    const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h' : Math.round(hh / 24) + ' d'; };
     const startHash = location.hash;
+    // Kinds of posts Claude found – the filter chips above the feed.
+    const KINDS = [
+      { id: 'dates', label: 'Coming up', test: (x) => x.when && x.when >= todayISO() },
+      { id: 'popup', label: 'Pop-ups & openings', test: (x) => x.cat === 'popup' || x.cat === 'opening' },
+      { id: 'event', label: 'Events', test: (x) => x.cat === 'event' || x.cat === 'nightlife' },
+      { id: 'food', label: 'Food', test: (x) => x.cat === 'food' || x.cat === 'recipe' },
+      { id: 'art', label: 'Art & culture', test: (x) => x.cat === 'art' || x.cat === 'culture' },
+      { id: 'news', label: 'News', test: (x) => x.cat === 'news' },
+      { id: 'tips', label: 'Tips & travel', test: (x) => x.cat === 'tips' || x.cat === 'travel' },
+    ];
+    let kind = 'all', showHidden = false, lastRes = null;
+    const tk = topic.toLowerCase();
+    const fits = (x) => !(x.fit && x.fit[tk] === false);
+    const draw = () => {
+      const res = lastRes; if (!res) return;
+      const recent = (res.posts || []).filter((x) => x.at >= since || (x.when && x.when >= todayISO()));
+      const shown = recent.filter((x) => showHidden || fits(x));
+      const hiddenN = recent.length - recent.filter(fits).length;
+      const k = KINDS.find((q) => q.id === kind);
+      let ps = k ? shown.filter(k.test) : shown;
+      if (kind === 'dates') ps = [...ps].sort((a, b) => a.when.localeCompare(b.when) || b.at - a.at);
+      chipsBox.textContent = '';
+      const counts = KINDS.map((q) => [q, shown.filter(q.test).length]).filter(([, n]) => n);
+      if (counts.length) chipsBox.append(
+        h('button', { type: 'button', class: 'chip' + (kind === 'all' ? ' on' : ''), text: 'All · ' + shown.length, onclick: () => { kind = 'all'; draw(); } }),
+        ...counts.map(([q, n]) => h('button', { type: 'button', class: 'chip' + (kind === q.id ? ' on' : ''), text: q.label + ' · ' + n, onclick: () => { kind = q.id; draw(); } })));
+      posts.textContent = '';
+      let lastDay = '';
+      ps.forEach((x) => {
+        if (kind === 'dates' && x.when !== lastDay) { lastDay = x.when; posts.append(h('div', { class: 'feed-day', text: dayLabel(x.when) })); }
+        posts.append(feedPostCard(x, topic, async () => {
+          if (!confirm('Remove @' + x.u + ' from ' + topic + (city ? ' · ' + city : '') + '?')) return;
+          try { await editUser(x.u, false); } catch (err) { toast(err.message); }
+        }, !fits(x)));
+      });
+      status.textContent = (kind === 'dates' ? 'By date' : 'Newest first') + ' · last 21 days' + (res.sorted === false ? '' : ' · only posts that fit ' + topic)
+        + (res.pending ? ' · ' + res.pending + ' accounts still loading' : '') + (res.slowed ? ' · Instagram asked to slow down, more later' : '');
+      if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing here' }), kind === 'all' ? 'No posts in the last 21 days.' : 'Nothing of this kind right now.'));
+      if (hiddenN) posts.append(h('button', { type: 'button', class: 'feed-hidden', text: showHidden ? 'Hide the ' + hiddenN + ' posts that don’t fit ' + topic : hiddenN + ' posts didn’t fit ' + topic + ' – show them', onclick: () => { showHidden = !showHidden; draw(); } }));
+    };
     (async () => {
       for (let round = 0; round < 8; round++) {
         let res;
-        try { res = await api('POST', '/feed', { users }); }
+        try { res = await api('POST', '/feed', { users, topic, city }); }
         catch (e) { status.textContent = 'Couldn’t load the feed: ' + e.message; return; }
         if (location.hash !== startHash) return;
         if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
-        const ps = (res.posts || []).filter((x) => x.at >= since);
-        posts.textContent = '';
-        ps.forEach((x) => posts.append(feedPostCard(x, topic, async () => {
-          if (!confirm('Remove @' + x.u + ' from ' + topic + (city ? ' · ' + city : '') + '?')) return;
-          try { await editUser(x.u, false); } catch (err) { toast(err.message); }
-        })));
-        status.textContent = 'Newest first · last 21 days' + (res.pending ? ' · ' + res.pending + ' still loading' : '') + (res.slowed ? ' · Instagram asked to slow down, more later' : '');
-        if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing new' }), 'No posts in the last 21 days.'));
+        lastRes = res;
+        draw();
         miss.textContent = '';
         if ((res.missing || []).length) {
           miss.append(h('div', { class: 'section-title' }, 'Can’t be read – private or not a professional account'));

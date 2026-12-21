@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Focus
 // @namespace    https://tkunauer.github.io/instagram-focus/
-// @version      2.19.0
+// @version      2.20.0
 // @description  Use Instagram on purpose: search only, no feed, Reels tab, Explore or Stories. An AI filter dims off-topic results, and every post gets a "Save to library" button for Our Library.
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -21,7 +21,7 @@
   // Read our link parts at once: Instagram's own start-up code can rewrite the address before Focus is ready.
   const BOOT_HASH = location.hash;
   const bootHash = () => (/igf-/.test(location.hash) ? location.hash : BOOT_HASH);
-  const VERSION = '2.19.0'; // keep in sync with @version above
+  const VERSION = '2.20.0'; // keep in sync with @version above
   if (window.__igFocusVersion) return; // this or a newer copy already runs
   // Versions before 2.10.1 set only __igFocusLoaded. If one of them started first,
   // an outdated second copy is installed: don't run twice, just tell the user.
@@ -630,8 +630,8 @@
     return [...seen.values()];
   }
   // Feeds come from Our Library: its server reads the accounts through Instagram's official API, so Focus never asks Instagram itself.
-  async function loadFeedPosts(users) {
-    const r = await libRequest('POST', '/feed', { users });
+  async function loadFeedPosts(users, topic, city) {
+    const r = await libRequest('POST', '/feed', topic && topic !== ALL ? { users, topic, city } : { users });
     return r;
   }
   // Add or remove one account in a feed (topic + city); the lists live in Our Library.
@@ -732,7 +732,9 @@
     const show = (res) => {
       list.textContent = '';
       failed.textContent = '';
-      const posts = (res.posts || []).filter((x) => x.at >= since);
+      // Only what fits the topic (Claude checked each post on the server).
+      const tk = String(topic).toLowerCase();
+      const posts = (res.posts || []).filter((x) => x.at >= since && !(x.fit && x.fit[tk] === false));
       // Remember only the dates per account – enough for the "N new" badges.
       const by = new Map(); posts.forEach((x) => { if (!by.has(x.u)) by.set(x.u, []); by.get(x.u).push({ at: x.at }); });
       by.forEach((ps, u) => lsSet(POSTS_PREFIX + u, { at: Date.now(), posts: ps }));
@@ -756,7 +758,7 @@
       // Big lists arrive in parts (the server asks Instagram for about 20 accounts at a time): ask again until all are in.
       for (let round = 0; round < 8; round++) {
         let res;
-        try { res = await loadFeedPosts(t.users); }
+        try { res = await loadFeedPosts(t.users, topic, city); }
         catch (e) { if (run === feedRun) status.textContent = 'Couldn’t load the feed: ' + (e && e.message ? e.message : e); return; }
         if (run !== feedRun || r.dataset.screen !== 'feed') return;
         if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
