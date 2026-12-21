@@ -706,3 +706,7 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 .rl-cap { margin: 8px 0 6px; font-size: 14px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; cursor: pointer; }
 .rl-cap.open { display: block; max-height: 40vh; overflow-y: auto; }
 .rl-ig { color: rgba(255,255,255,.85); font-size: 13px; font-weight: 600; text-decoration: none; }
+/* Pins on Google Maps: centred on the spot */
+.gmk { position: absolute; width: 32px; height: 32px; transform: translate(-50%, -50%); cursor: pointer; }
+.gmap .gm-style-iw { padding: 12px !important; }
+.gmap .gm-style-iw-d { overflow: auto !important; }

@@ -922,12 +922,81 @@
     return hit;
   }
 
+  let mapsKey = null, gmapsReady = null;
   async function loadPlaces(force) {
     if (mapPlaces && !force) return mapPlaces;
     if (isDemo()) return (mapPlaces = []);
     const res = await api('GET', '/places');
     mapPlaces = res.places || [];
+    mapsKey = res.mapsKey || null;
     return mapPlaces;
+  }
+  // Google Maps, when a Maps key is saved on the server (MAPS_KEY); otherwise the free OpenStreetMap map.
+  function loadGoogleMaps(key) {
+    if (window.google && window.google.maps && window.google.maps.Map) return Promise.resolve();
+    if (gmapsReady) return gmapsReady;
+    gmapsReady = new Promise((ok, fail) => {
+      window.__libGmaps = () => ok();
+      window.gm_authFailure = () => toast('Google Maps refused the key – check MAPS_KEY and its allowed websites');
+      const s = h('script', { src: 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&v=weekly&loading=async&callback=__libGmaps', async: true });
+      s.onerror = () => { gmapsReady = null; fail(new Error('Google Maps couldn’t load – check the connection.')); };
+      document.head.append(s);
+    });
+    return gmapsReady;
+  }
+  // One small interface over both maps, so the rest of the page doesn't care which one runs.
+  function leafletMap(el) {
+    const L = window.L;
+    const map = L.map(el, { zoomControl: true, attributionControl: true });
+    // OpenStreetMap's own tiles: free, no key (CARTO now wants one). Dark mode dims them with a CSS filter.
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+    if (matchMedia('(prefers-color-scheme: dark)').matches) el.classList.add('map-dark');
+    setTimeout(() => map.invalidateSize(), 50);
+    return {
+      setView: (lat, lng, z) => map.setView([lat, lng], z),
+      fitPoints: (pts, maxZoom) => map.fitBounds(L.latLngBounds(pts), { padding: [30, 30], maxZoom }),
+      fitBox: (s2, n, w, e) => map.fitBounds([[s2, w], [n, e]]),
+      marker: (p, html, popup) => L.marker([p.lat, p.lng], { title: p.name, icon: L.divIcon({ className: 'mk', html, iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -14] }) })
+        .addTo(map).bindPopup(popup, { maxWidth: 270, minWidth: 220, autoPanPadding: [56, 24] }),
+      me: (lat, lng) => { map.setView([lat, lng], 15); L.circleMarker([lat, lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }).addTo(map); },
+      remove: () => map.remove(),
+    };
+  }
+  function googleMap(el) {
+    const g = window.google.maps;
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    const map = new g.Map(el, { center: { lat: 48.2082, lng: 16.3738 }, zoom: 12, gestureHandling: 'greedy', clickableIcons: true,
+      mapTypeControl: false, streetViewControl: false, fullscreenControl: false, colorScheme: dark ? 'DARK' : 'LIGHT' });
+    const info = new g.InfoWindow({ maxWidth: 280 });
+    // Our own round emoji pins, drawn as HTML on the map.
+    class Pin extends g.OverlayView {
+      constructor(pos, html, title, onClick) {
+        super(); this.pos = pos;
+        this.div = h('div', { class: 'mk gmk', title, html });
+        this.div.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+      }
+      onAdd() { this.getPanes().overlayMouseTarget.appendChild(this.div); }
+      draw() { const pt = this.getProjection().fromLatLngToDivPixel(this.pos); if (pt) { this.div.style.left = pt.x + 'px'; this.div.style.top = pt.y + 'px'; } }
+      onRemove() { this.div.remove(); }
+      getElement() { return this.div; }
+    }
+    const capZoom = (z) => g.event.addListenerOnce(map, 'idle', () => { if (map.getZoom() > z) map.setZoom(z); });
+    return {
+      setView: (lat, lng, z) => { map.setCenter({ lat, lng }); map.setZoom(z); },
+      fitPoints: (pts, maxZoom) => { const b = new g.LatLngBounds(); pts.forEach(([lat, lng]) => b.extend({ lat, lng })); map.fitBounds(b, 30); capZoom(maxZoom); },
+      fitBox: (s2, n, w, e) => map.fitBounds({ south: s2, north: n, west: w, east: e }),
+      marker: (p, html, popup) => {
+        const pos = new g.LatLng(p.lat, p.lng);
+        const pin = new Pin(pos, html, p.name, () => { info.setContent(popup()); info.setOptions({ pixelOffset: new g.Size(0, -16) }); info.setPosition(pos); info.open({ map }); });
+        pin.setMap(map);
+        return pin;
+      },
+      me: (lat, lng) => {
+        map.setCenter({ lat, lng }); map.setZoom(15);
+        new g.Circle({ map, center: { lat, lng }, radius: 12, strokeColor: '#fff', strokeWeight: 2, fillColor: '#2563eb', fillOpacity: 1 });
+      },
+      remove: () => { info.close(); },
+    };
   }
 
   const sameCity = (a, b) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
@@ -967,8 +1036,7 @@
       h('button', { class: 'icon-btn map-locate', type: 'button', 'aria-label': 'Where am I', title: 'Where am I', onclick: () => {
         if (!liveMap || !navigator.geolocation) return toast('Location isn’t available');
         navigator.geolocation.getCurrentPosition((p) => {
-          liveMap.setView([p.coords.latitude, p.coords.longitude], 15);
-          window.L.circleMarker([p.coords.latitude, p.coords.longitude], { radius: 7, color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }).addTo(liveMap);
+          liveMap.me(p.coords.latitude, p.coords.longitude);
         }, () => toast('Location isn’t allowed'), { enableHighAccuracy: true, timeout: 10000 });
       } }, line('pin')));
     list.append(h('div', { class: 'panel map-top' }, search, h('div', { class: 'chips map-cities' })));
@@ -987,9 +1055,13 @@
     list.append(filters, box, info, recent);
     try { list.append(mapActions(rerender)); } catch (e) { console.error(e); }
 
-    Promise.all([loadLeaflet(), loadPlaces().catch((e) => { toast(/not found/i.test(e.message) ? 'Places need the new server code – copy it again in Setup' : e.message); return (mapPlaces = []); })]).then(async () => {
+    Promise.all([loadPlaces().catch((e) => { toast(/not found/i.test(e.message) ? 'Places need the new server code – copy it again in Setup' : e.message); return (mapPlaces = []); })]).then(async () => {
       if (!box.isConnected) return;
-      const L = window.L;
+      // Google Maps when there's a key; if it can't load, the OpenStreetMap map.
+      let useGoogle = false;
+      if (mapsKey) { try { await loadGoogleMaps(mapsKey); useGoogle = true; } catch (e) { toast(e.message); } }
+      if (!useGoogle) await loadLeaflet();
+      if (!box.isConnected) return;
       const all = mapPlaces || [];
       await loadCrews();
       fillCityChips(list, prefs);
@@ -1013,17 +1085,13 @@
       box.textContent = '';
       const el = h('div', { class: 'map' });
       box.append(el);
-      const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-      const map = L.map(el, { zoomControl: true, attributionControl: true });
+      if (useGoogle) el.classList.add('gmap');
+      const map = useGoogle ? googleMap(el) : leafletMap(el);
       liveMap = map;
-      // OpenStreetMap's own tiles: free, no key (CARTO now wants one). Dark mode dims them with a CSS filter.
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
-      if (dark) el.classList.add('map-dark');
       const markers = new Map();
       placed.forEach((p) => {
         const [, , emo, color] = catOf(p.cat);
-        const mk = L.marker([p.lat, p.lng], { title: p.name, icon: L.divIcon({ className: 'mk', html: '<span style="background:' + color + '">' + emo + '</span>', iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -14] }) })
-          .addTo(map).bindPopup(() => placePopup(p, rerender), { maxWidth: 270, minWidth: 220, autoPanPadding: [56, 24] });
+        const mk = map.marker(p, '<span style="background:' + color + '">' + emo + '</span>', () => placePopup(p, rerender));
         if (p.instagram) markers.set(p.instagram, [...(markers.get(p.instagram) || []), mk]);
       });
       // Who posted lately: a dot on the pin, and a short list under the map.
@@ -1038,11 +1106,11 @@
       };
       drawPulse();
       pulseUsers(shown.map((p) => p.instagram), drawPulse);
-      if (placed.length) map.fitBounds(L.latLngBounds(placed.map((p) => [p.lat, p.lng])), { padding: [30, 30], maxZoom: 15 });
+      if (placed.length) map.fitPoints(placed.map((p) => [p.lat, p.lng]), 15);
       else {
-        map.setView([48.2082, 16.3738], 12);
+        map.setView(48.2082, 16.3738, 12);
         const g = await geocode(mapState.city);
-        if (g && liveMap === map) { if (g.box) map.fitBounds([[g.box[0], g.box[2]], [g.box[1], g.box[3]]]); else map.setView([g.lat, g.lng], 12); }
+        if (g && liveMap === map) { if (g.box) map.fitBox(g.box[0], g.box[1], g.box[2], g.box[3]); else map.setView(g.lat, g.lng, 12); }
         else if (!g) toast('Couldn’t find “' + mapState.city + '”');
       }
       const missing = shown.length - placed.length;
@@ -1071,7 +1139,6 @@
         const tried = 'geo:' + mapState.city.toLowerCase() + ':' + missing;
         if (!isDemo() && !geoTried.has(tried)) { geoTried.add(tried); findMissing(); }
       }
-      setTimeout(() => map.invalidateSize(), 50);
     }).catch((e) => { console.error(e); box.textContent = ''; box.append(h('div', { class: 'map-msg', text: 'The map couldn’t start: ' + (e && e.message || e) })); });
   }
 
