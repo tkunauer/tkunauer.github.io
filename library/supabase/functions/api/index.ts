@@ -1325,8 +1325,7 @@ async function listPlaces() {
     places.push(...(data ?? []));
     if (!data || data.length < 1000) break;
   }
-  // The Google Maps browser key (restricted to the app's website in Google Cloud), so every device gets it.
-  return { places, mapsKey: Deno.env.get("MAPS_KEY")?.trim() || null };
+  return { places };
 }
 
 async function deletePlace(id: string) {

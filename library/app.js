@@ -922,28 +922,28 @@
     return hit;
   }
 
-  let mapsKey = null, gmapsReady = null;
+  let mapLibreReady = null;
   async function loadPlaces(force) {
     if (mapPlaces && !force) return mapPlaces;
     if (isDemo()) return (mapPlaces = []);
     const res = await api('GET', '/places');
     mapPlaces = res.places || [];
-    mapsKey = res.mapsKey || null;
     return mapPlaces;
   }
-  // Google Maps, when a Maps key is saved on the server (MAPS_KEY); otherwise the free OpenStreetMap map.
-  function loadGoogleMaps(key) {
-    if (window.google && window.google.maps && window.google.maps.Map) return Promise.resolve();
-    if (gmapsReady) return gmapsReady;
-    gmapsReady = new Promise((ok, fail) => {
-      window.__libGmaps = () => ok();
-      window.gm_authFailure = () => toast('Google Maps refused the key – check MAPS_KEY and its allowed websites');
-      const s = h('script', { src: 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&v=weekly&loading=async&callback=__libGmaps', async: true });
-      s.onerror = () => { gmapsReady = null; fail(new Error('Google Maps couldn’t load – check the connection.')); };
+  // MapLibre 4.7.1 (kept here like Leaflet) draws OpenFreeMap's vector map: sharp on every screen, free, no key.
+  function loadMapLibre() {
+    if (window.maplibregl) return Promise.resolve();
+    if (mapLibreReady) return mapLibreReady;
+    const base = 'vendor/maplibre/';
+    document.head.append(h('link', { rel: 'stylesheet', href: base + 'maplibre-gl.css' }));
+    mapLibreReady = new Promise((ok, fail) => {
+      const s = h('script', { src: base + 'maplibre-gl.js' });
+      s.onload = ok; s.onerror = () => { mapLibreReady = null; fail(new Error('The map couldn’t load – check the connection.')); };
       document.head.append(s);
     });
-    return gmapsReady;
+    return mapLibreReady;
   }
+  const MAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
   // One small interface over both maps, so the rest of the page doesn't care which one runs.
   function leafletMap(el) {
     const L = window.L;
@@ -962,40 +962,33 @@
       remove: () => map.remove(),
     };
   }
-  function googleMap(el) {
-    const g = window.google.maps;
-    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-    const map = new g.Map(el, { center: { lat: 48.2082, lng: 16.3738 }, zoom: 12, gestureHandling: 'greedy', clickableIcons: true,
-      mapTypeControl: false, streetViewControl: false, fullscreenControl: false, colorScheme: dark ? 'DARK' : 'LIGHT' });
-    const info = new g.InfoWindow({ maxWidth: 280 });
-    // Our own round emoji pins, drawn as HTML on the map.
-    class Pin extends g.OverlayView {
-      constructor(pos, html, title, onClick) {
-        super(); this.pos = pos;
-        this.div = h('div', { class: 'mk gmk', title, html });
-        this.div.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
-      }
-      onAdd() { this.getPanes().overlayMouseTarget.appendChild(this.div); }
-      draw() { const pt = this.getProjection().fromLatLngToDivPixel(this.pos); if (pt) { this.div.style.left = pt.x + 'px'; this.div.style.top = pt.y + 'px'; } }
-      onRemove() { this.div.remove(); }
-      getElement() { return this.div; }
-    }
-    const capZoom = (z) => g.event.addListenerOnce(map, 'idle', () => { if (map.getZoom() > z) map.setZoom(z); });
+  function vectorMap(el) {
+    const ml = window.maplibregl;
+    const map = new ml.Map({ container: el, style: MAP_STYLE, center: [16.3738, 48.2082], zoom: 12, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false });
+    map.touchZoomRotate.disableRotation();
+    map.addControl(new ml.NavigationControl({ showCompass: false }), 'top-left');
+    if (matchMedia('(prefers-color-scheme: dark)').matches) el.classList.add('map-dark');
+    setTimeout(() => map.resize(), 50);
     return {
-      setView: (lat, lng, z) => { map.setCenter({ lat, lng }); map.setZoom(z); },
-      fitPoints: (pts, maxZoom) => { const b = new g.LatLngBounds(); pts.forEach(([lat, lng]) => b.extend({ lat, lng })); map.fitBounds(b, 30); capZoom(maxZoom); },
-      fitBox: (s2, n, w, e) => map.fitBounds({ south: s2, north: n, west: w, east: e }),
+      gl: map,
+      setView: (lat, lng, z) => map.jumpTo({ center: [lng, lat], zoom: z }),
+      fitPoints: (pts, maxZoom) => {
+        const b = new ml.LngLatBounds(); pts.forEach(([lat, lng]) => b.extend([lng, lat]));
+        map.fitBounds(b, { padding: 30, maxZoom, duration: 0 });
+      },
+      fitBox: (s2, n, w, e) => map.fitBounds([[w, s2], [e, n]], { duration: 0 }),
       marker: (p, html, popup) => {
-        const pos = new g.LatLng(p.lat, p.lng);
-        const pin = new Pin(pos, html, p.name, () => { info.setContent(popup()); info.setOptions({ pixelOffset: new g.Size(0, -16) }); info.setPosition(pos); info.open({ map }); });
-        pin.setMap(map);
-        return pin;
+        const el2 = h('div', { class: 'mk', title: p.name, html });
+        // The popup's content is made when it opens, so it's always current.
+        const pop = new ml.Popup({ offset: 18, maxWidth: '290px', closeButton: true, focusAfterOpen: false });
+        pop.on('open', () => pop.setDOMContent(popup()));
+        return new ml.Marker({ element: el2 }).setLngLat([p.lng, p.lat]).setPopup(pop).addTo(map);
       },
       me: (lat, lng) => {
-        map.setCenter({ lat, lng }); map.setZoom(15);
-        new g.Circle({ map, center: { lat, lng }, radius: 12, strokeColor: '#fff', strokeWeight: 2, fillColor: '#2563eb', fillOpacity: 1 });
+        map.jumpTo({ center: [lng, lat], zoom: 15 });
+        new ml.Marker({ element: h('div', { class: 'me-dot' }) }).setLngLat([lng, lat]).addTo(map);
       },
-      remove: () => { info.close(); },
+      remove: () => map.remove(),
     };
   }
 
@@ -1057,10 +1050,10 @@
 
     Promise.all([loadPlaces().catch((e) => { toast(/not found/i.test(e.message) ? 'Places need the new server code – copy it again in Setup' : e.message); return (mapPlaces = []); })]).then(async () => {
       if (!box.isConnected) return;
-      // Google Maps when there's a key; if it can't load, the OpenStreetMap map.
-      let useGoogle = false;
-      if (mapsKey) { try { await loadGoogleMaps(mapsKey); useGoogle = true; } catch (e) { toast(e.message); } }
-      if (!useGoogle) await loadLeaflet();
+      // The sharp vector map; the plain OpenStreetMap map if it can't run (no WebGL) or load.
+      let useVector = false;
+      try { await loadMapLibre(); useVector = !!(window.maplibregl && (!window.maplibregl.supported || window.maplibregl.supported())); } catch (_) { /* fall back below */ }
+      if (!useVector) await loadLeaflet();
       if (!box.isConnected) return;
       const all = mapPlaces || [];
       await loadCrews();
@@ -1085,8 +1078,9 @@
       box.textContent = '';
       const el = h('div', { class: 'map' });
       box.append(el);
-      if (useGoogle) el.classList.add('gmap');
-      const map = useGoogle ? googleMap(el) : leafletMap(el);
+      let map;
+      try { map = useVector ? vectorMap(el) : leafletMap(el); }
+      catch (e) { console.warn('vector map', e); await loadLeaflet(); el.textContent = ''; map = leafletMap(el); }
       liveMap = map;
       const markers = new Map();
       placed.forEach((p) => {

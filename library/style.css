@@ -706,7 +706,9 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 .rl-cap { margin: 8px 0 6px; font-size: 14px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; cursor: pointer; }
 .rl-cap.open { display: block; max-height: 40vh; overflow-y: auto; }
 .rl-ig { color: rgba(255,255,255,.85); font-size: 13px; font-weight: 600; text-decoration: none; }
-/* Pins on Google Maps: centred on the spot */
-.gmk { position: absolute; width: 32px; height: 32px; transform: translate(-50%, -50%); cursor: pointer; }
-.gmap .gm-style-iw { padding: 12px !important; }
-.gmap .gm-style-iw-d { overflow: auto !important; }
+/* The vector map (MapLibre + OpenFreeMap) */
+.map-dark .maplibregl-canvas { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
+.maplibregl-popup-content { border-radius: 14px; padding: 12px 14px; box-shadow: 0 4px 18px rgba(0,0,0,.2); }
+.maplibregl-popup-close-button { font-size: 20px; width: 28px; height: 28px; }
+.mk { cursor: pointer; }
+.me-dot { width: 16px; height: 16px; border-radius: 50%; background: #2563eb; border: 2px solid #fff; box-shadow: 0 0 0 6px rgba(37,99,235,.2); }
