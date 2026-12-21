@@ -24,7 +24,7 @@
 //   PATCH  /folders/:id             { name?, parent_id?, icon?, position? }   (icon: key from the app's icon set; position: order in the menu)
 //   DELETE /folders/:id             (items and sub-folders move to the parent)
 //   GET    /events                  -> { prefs, finds, weekend, today, ai }  (starts the weekend preview on Thu–Sun)
-//   POST   /events/find             { q, city?, from?, to? } -> find  (live web search, needs the API key)
+//   POST   /events/find             { q, city?, from?, to?, web? } -> find  (Instagram posts + calendars; web: true adds the paid web search)
 //   GET    /usage                   -> {today, month, limit, by_kind}   (estimated AI costs)
 //   PATCH  /usage                   { daily_usd }                     (0 = no limit)
 //   POST   /events/save             { event } -> item  (keep a found event in the library)
@@ -1316,7 +1316,7 @@ async function followedAnnouncements(users: string[], from: string, to: string):
 }
 
 /** Search the web for events, then turn the findings into a clean list. */
-async function scoutEvents(o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[]; sites?: string[] }) {
+async function scoutEvents(o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[]; sites?: string[]; web?: boolean }) {
   if (!anthropic) throw new Error("Finding events needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
   const today = viennaDate();
   const posts = o.follows?.length ? await followedAnnouncements(o.follows, o.from, o.to).catch(() => []) : [];
@@ -1327,6 +1327,7 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
     o.likes ? `Was ihnen bei Events gefällt: ${o.likes}` : "",
     o.taste ? `Was sie sonst mögen:\n${o.taste}` : "",
     posts.length ? `Aktuelle Instagram-Posts von Accounts, denen sie folgen (die wichtigste Quelle – prüfe, was davon im Zeitraum liegt und zur Suche passt; Link = Post):\n${posts.join("\n")}` : "",
+    o.web ? "" : "Diesmal ohne Websuche (sie kostet extra): nutze die Instagram-Posts oben und lies höchstens drei der Kalender unten, die am besten zur Suche passen.",
     o.sites?.length ? `Lies dann diese Kalender und Stadtmagazine für ${o.city} (mit web_fetch, auch ihre Unterseiten für Termine, Events, Agenda oder Ausstellungen):\n${o.sites.join("\n")}` : "",
     o.follows?.length ? `Instagram-Accounts in ${o.city}, denen sie folgen (Veranstalter, Clubs, Lokale, Kollektive): ${o.follows.slice(0, 40).map((u) => "@" + u).join(" ")}. Schau zuerst, ob diese im Zeitraum etwas ankündigen – über ihre Websites, Resident Advisor, Eventbrite, Passline, Ticket-Seiten oder Berichte. Instagram selbst kannst du nicht lesen.` : "",
   ].filter(Boolean).join("\n");
@@ -1336,10 +1337,11 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
   for (let round = 0; round < 4; round++) {
     const r = await anthropic.messages.create({
       model: MODEL, max_tokens: 8000, system: SCOUT_SYSTEM, messages,
-      tools: [
-        { type: "web_search_20260318", name: "web_search", max_uses: 4 },
-        { type: "web_fetch_20260318", name: "web_fetch", max_uses: 8, max_content_tokens: 15000 },
-      ],
+      // Quick search: Instagram posts plus a few calendar pages (tokens only, ~1 cent).
+      // Web search costs 1 cent per query on top, so only the "whole web" search uses it, and sparingly.
+      tools: o.web
+        ? [{ type: "web_search_20260318", name: "web_search", max_uses: 2 }, { type: "web_fetch_20260318", name: "web_fetch", max_uses: 5, max_content_tokens: 8000 }]
+        : [{ type: "web_fetch_20260318", name: "web_fetch", max_uses: 3, max_content_tokens: 6000 }],
     });
     await track("events", r);
     for (const b of r.content) {
@@ -1375,19 +1377,20 @@ async function findEvents(b: Item) {
   if (to > addDays(from, 31)) to = addDays(from, 31);
   const city = str(b.city, 80) ?? prefs.city;
   const query = str(b.q, 300) ?? "die interessantesten Veranstaltungen";
+  const web = b.web === true, kind = web ? "websearch" : "search";
   // The same search (city, words and days) within a day is answered from the last result – no new web search.
-  const { data: recent } = await db.from("event_finds").select("*").eq("kind", "search").eq("status", "ready")
+  const { data: recent } = await db.from("event_finds").select("*").eq("kind", kind).eq("status", "ready")
     .eq("date_from", from).eq("date_to", to).gte("created_at", new Date(Math.max(Date.now() - 24 * 3600_000, SCOUT_SINCE)).toISOString())
     .order("created_at", { ascending: false }).limit(10);
   const same = (recent ?? []).find((f) => String(f.city ?? "").toLowerCase() === city.toLowerCase() && String(f.query ?? "").toLowerCase() === query.toLowerCase());
   if (same) return same;
   await checkBudget();
-  const { data: row, error } = await db.from("event_finds").insert({ kind: "search", query, city, date_from: from, date_to: to }).select().single();
+  const { data: row, error } = await db.from("event_finds").insert({ kind, query, city, date_from: from, date_to: to }).select().single();
   if (error) throw error;
-  return await fillFind(row.id, { query, city, from, to, likes: prefs.likes, follows: [...new Set([...cityLists(raw, city).sources, ...feedUsers(taste.prefs, "food", city)])], sites: citySites(raw, city) });
+  return await fillFind(row.id, { query, city, from, to, likes: prefs.likes, follows: [...new Set([...cityLists(raw, city).sources, ...feedUsers(taste.prefs, "food", city)])], sites: citySites(raw, city), web });
 }
 
-async function fillFind(id: string, o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[]; sites?: string[] }) {
+async function fillFind(id: string, o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[]; sites?: string[]; web?: boolean }) {
   try {
     const events = await scoutEvents(o);
     const { data } = await db.from("event_finds").update({ events, status: "ready", error: null }).eq("id", id).select().single();

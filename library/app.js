@@ -735,7 +735,7 @@
     box.append(head);
     const stale = f.status === 'working' && Date.now() - Date.parse(f.created_at) > 5 * 60000;
     if (f.status === 'working' && !stale) {
-      box.append(h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'The assistant is searching the web… this takes up to a minute.'));
+      box.append(h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'Searching… this takes up to a minute.'));
       pollEvents();
     } else if (f.status === 'error' || stale) {
       box.append(h('div', { class: 'notice err', text: stale ? 'The search didn’t finish. Try again.' : f.error || 'The search failed.' }));
@@ -806,7 +806,7 @@
       cityRow, whenRow, kindRow,
       h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px' }, text),
       h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px' }, h('span', { class: 'hint', style: 'margin:0', text: 'in' }), city, go1),
-      finder.busy ? h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'Searching the web for ' + city.value + '… up to a minute.') : null,
+      finder.busy ? h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'Looking through your accounts and calendars for ' + city.value + '… up to a minute.') : null,
       ai ? null : h('p', { class: 'hint', text: 'The live search runs with the Claude API key on the server. Until then, these open a search for you:' }),
       outsideLinks(plainWords(), city.value));
     return form;
@@ -860,8 +860,23 @@
     list.append(eventFinder(prefs, rerender));
 
     const finds = (eventsData && eventsData.finds) || [];
-    const lastSearch = finds.find((f) => f.kind === 'search' && f.date_to >= today);
-    if (lastSearch) list.append(findCard(lastSearch, 'Found: ' + shortDate(lastSearch.date_from) + (lastSearch.date_to !== lastSearch.date_from ? ' – ' + shortDate(lastSearch.date_to) : '') + (lastSearch.city ? ' · ' + lastSearch.city : '')));
+    const lastSearch = finds.find((f) => (f.kind === 'search' || f.kind === 'websearch') && f.date_to >= today);
+    if (lastSearch) {
+      const card = findCard(lastSearch, 'Found: ' + shortDate(lastSearch.date_from) + (lastSearch.date_to !== lastSearch.date_from ? ' – ' + shortDate(lastSearch.date_to) : '') + (lastSearch.city ? ' · ' + lastSearch.city : ''));
+      // The quick search reads your accounts' posts and a few calendars; the whole web costs more, so it's a second step.
+      if (lastSearch.kind === 'search' && lastSearch.status === 'ready' && !finder.busy) {
+        card.append(h('p', { class: 'hint', style: 'margin:10px 0 6px', text: 'From your accounts’ Instagram posts and your calendars. Missing something?' }),
+          h('button', { class: 'btn secondary small', type: 'button', text: 'Search the whole web too · ~3 ct', onclick: async () => {
+            finder.busy = true; rerender();
+            try {
+              const f = await api('POST', '/events/find', { q: lastSearch.query, city: lastSearch.city, from: lastSearch.date_from, to: lastSearch.date_to, web: true });
+              eventsData.finds = [f, ...(eventsData.finds || []).filter((x) => x.id !== f.id)]; saveCache();
+            } catch (err) { toast(err.message); }
+            finder.busy = false; rerender();
+          } }));
+      }
+      list.append(card);
+    }
 
     // Saved events, by date
     let saved = eventItems();
