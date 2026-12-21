@@ -561,3 +561,12 @@ a.link-btn { text-decoration: none; }
 .fp-x { flex: none; margin-left: auto; width: 34px; height: 34px; border-radius: 50%; border: 0; background: none; color: var(--muted); font-size: 17px; cursor: pointer; }
 .fp-when + .fp-x { margin-left: 2px; }
 .fp-x:hover { background: var(--surface-2); color: #b3261e; }
+/* Videos play in the card; reels without a file open in Instagram's embed */
+button.fp-ph { width: 100%; border: 0; padding: 0; cursor: pointer; font: inherit; }
+.fp-vid { background: #000; }
+.fp-vid video { aspect-ratio: auto; max-height: 78vh; object-fit: contain; background: #000; }
+.fp-embed-wrap { background: var(--surface-2); }
+.fp-embed { display: block; width: 100%; height: min(760px, 165vw); border: 0; }
+.fp-gap { height: 10px; }
+.fp-top { padding-bottom: 10px; }
+.fp-media + .fp-open { padding-top: 0; }

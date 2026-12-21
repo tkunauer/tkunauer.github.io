@@ -1734,7 +1734,7 @@ const GRAPH = "https://graph.facebook.com/v23.0";
 const IG_TTL_MS = 3 * 3600 * 1000;
 const IG_FETCH_CAP = 20; // new accounts per request – Instagram allows about 200 calls an hour
 const IG_DAYS = 30;
-type IgPost = { u: string; code: string; permalink: string; at: number; img: string | null; video: string | null; reel: boolean; text: string;
+type IgPost = { u: string; code: string; permalink: string; at: number; img: string | null; video: string | null; poster?: string | null; reel: boolean; text: string;
   cat?: string; sum?: string; when?: string | null; fit?: Record<string, boolean> };
 let igAcct: { id: string; token: string } | null = null;
 
@@ -1781,7 +1781,7 @@ async function igCheck() {
 const codeOf = (url: string) => (url.match(/\/(?:p|reel|tv)\/([^/?#]+)/) || [])[1] || "";
 async function discover(u: string): Promise<{ name: string; posts: IgPost[] }> {
   const a = await igAccount();
-  const fields = `business_discovery.username(${u}){name,media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,children.limit(1){media_type,media_url}}}`;
+  const fields = `business_discovery.username(${u}){name,media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,thumbnail_url,children.limit(1){media_type,media_url,thumbnail_url}}}`;
   const r = await graph(`/${a.id}?fields=${encodeURIComponent(fields)}`, a.token);
   // deno-lint-ignore no-explicit-any
   const media: any[] = r.business_discovery?.media?.data ?? [];
@@ -1790,10 +1790,11 @@ async function discover(u: string): Promise<{ name: string; posts: IgPost[] }> {
     const first = m.children?.data?.[0];
     const isVid = m.media_type === "VIDEO";
     const img = !isVid ? (m.media_url || (first?.media_type !== "VIDEO" ? first?.media_url : null) || null) : null;
+    const poster = isVid ? (m.thumbnail_url || null) : (!img && first?.media_type === "VIDEO" ? first.thumbnail_url || null : null);
     return {
       u, code: codeOf(m.permalink || ""), permalink: m.permalink || "", at: Date.parse(m.timestamp) || 0,
       img, video: isVid ? (m.media_url || null) : (first?.media_type === "VIDEO" && !img ? first.media_url : null),
-      reel: m.media_product_type === "REELS", text: String(m.caption || "").slice(0, 600),
+      poster, reel: m.media_product_type === "REELS", text: String(m.caption || "").slice(0, 600),
     };
   }).filter((p) => p.permalink && p.at >= since);
   return { name: String(r.business_discovery?.name ?? "").slice(0, 120), posts };

@@ -1887,12 +1887,19 @@
     const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h ago' : Math.round(hh / 24) + (Math.round(hh / 24) === 1 ? ' day ago' : ' days ago'); };
     let hue = 0; for (const ch of x.u) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
     const open = igHref(x.permalink);
+    // Videos and reels play right here; a reel without a file (music rights) plays in Instagram's own embed.
+    const stop = (e) => e.stopPropagation();
     const media = x.img
-      ? h('span', { class: 'fp-media' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
+      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
       : x.video
-        ? h('span', { class: 'fp-media' }, h('video', { src: x.video + '#t=0.1', muted: true, playsinline: true, preload: 'metadata' }), h('span', { class: 'fp-play', text: '▶' }))
-        : h('span', { class: 'fp-media fp-ph', style: '--h:' + hue },
-          h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: x.reel ? 'Reel – watch on Instagram' : 'Open on Instagram' }));
+        ? h('span', { class: 'fp-media fp-vid' }, h('video', { src: x.video, poster: x.poster || undefined, controls: true, playsinline: true, preload: x.poster ? 'none' : 'metadata', referrerpolicy: 'no-referrer', onclick: stop }))
+        : x.code
+          ? h('button', { type: 'button', class: 'fp-media fp-ph', style: '--h:' + hue, onclick: (e) => {
+              const box = e.currentTarget, f = h('iframe', { class: 'fp-embed', src: 'https://www.instagram.com/' + (x.reel ? 'reel' : 'p') + '/' + x.code + '/embed/', loading: 'lazy', allow: 'autoplay; encrypted-media; fullscreen', allowfullscreen: true, title: 'Post by @' + x.u });
+              const wrap = h('span', { class: 'fp-media fp-embed-wrap' }, f); box.replaceWith(wrap);
+            } }, h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: x.reel ? 'Play reel here' : 'Show post here' }))
+          : h('a', { class: 'fp-media fp-ph', style: '--h:' + hue, href: open, target: '_blank', rel: 'noopener' },
+            h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: 'Open on Instagram' }));
     const text = (x.text || '').trim();
     const cap = text ? h('p', { class: 'fp-text', text }) : null;
     const more = text.length > 220 ? h('button', { type: 'button', class: 'fp-more', text: 'more', onclick: (e) => { e.preventDefault(); e.stopPropagation(); cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
@@ -1903,12 +1910,12 @@
         h('span', { class: 'fp-who' }, h('strong', { text: x.u }), h('small', { text: (x.reel ? 'Reel · ' : x.video ? 'Video · ' : '') + ago(x.at) })),
         whenTxt ? h('span', { class: 'fp-when', text: '📅 ' + whenTxt }) : null,
         h('button', { type: 'button', class: 'fp-x', title: 'Remove @' + x.u + ' from ' + topic, 'aria-label': 'Remove @' + x.u + ' from ' + topic, onclick: onRemove }, '✕')),
-      // Tapping the post opens it on Instagram.
-      h('a', { class: 'fp-open', href: open, target: '_blank', rel: 'noopener' },
+      // Tapping the post opens it on Instagram – except a video, which plays here.
+      (x.sum || offTopic) ? h('a', { class: 'fp-open fp-top', href: open, target: '_blank', rel: 'noopener' },
         x.sum ? h('p', { class: 'fp-sum', text: x.sum }) : null,
-        offTopic ? h('p', { class: 'fp-off', text: 'Doesn’t fit ' + topic }) : null,
-        media,
-        text ? h('div', { class: 'fp-body' }, cap, more) : null));
+        offTopic ? h('p', { class: 'fp-off', text: 'Doesn’t fit ' + topic }) : null) : null,
+      media,
+      text ? h('a', { class: 'fp-open', href: open, target: '_blank', rel: 'noopener' }, h('div', { class: 'fp-body' }, cap, more)) : h('div', { class: 'fp-gap' }));
   }
 
   // Read a feed right here: the server fetches the newest posts through Instagram's official API.
