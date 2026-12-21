@@ -651,7 +651,7 @@
   const SEARCH_KINDS = [['food', 'Food pop-ups', 'Food-Pop-ups, Supper Clubs und besondere Essens-Events'], ['clubs', 'Clubs', 'Clubnächte und Partys'],
     ['concerts', 'Concerts', 'Konzerte'], ['live', 'Live music', 'Live-Musik in Bars und kleinen Locations'], ['markets', 'Markets', 'Märkte und Flohmärkte'], ['culture', 'Culture', 'Ausstellungen, Lesungen, Kino und Kultur']];
   let eventKind = '';
-  const finder = { when: 'weekend', kinds: new Set(), text: '', busy: false };
+  const finder = { when: 'weekend', kinds: new Set(), text: '', busy: false, city: null, otherCity: false };
   function isEventsTopic(f) { return !!f && !f.parent_id && /^(events?|veranstaltungen)$/i.test(f.name); }
   const pad2 = (n) => String(n).padStart(2, '0');
   const dayStr = (d) => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
@@ -769,33 +769,35 @@
 
   function eventFinder(prefs, rerender) {
     const ai = eventsData ? eventsData.ai : inApp();
-    const city = h('input', { class: 'input city', value: finder.city || prefs.city || 'Wien', 'aria-label': 'City', enterkeyhint: 'search' });
-    const text = h('input', { class: 'input', placeholder: 'Anything specific? e.g. jazz, wine', value: finder.text, enterkeyhint: 'search' });
-    text.addEventListener('input', () => { finder.text = text.value; });
-    city.addEventListener('input', () => { finder.city = city.value; });
-    const whenRow = h('div', { class: 'facets', role: 'group', 'aria-label': 'When' },
-      [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['weekend', 'This weekend'], ['week', 'Next 7 days'], ['next', 'Next week']].map(([k, label]) =>
-        subChip(label, finder.when === k, () => { finder.when = k; rerender(); })));
-    // Your cities (home and trips) as one tap; any other city can be typed into the field below.
-    const curCity = (finder.city || prefs.city || 'Wien').trim().toLowerCase();
+    // Three plain pickers – what, where, when – instead of a wall of chips.
+    const pick = (icon, label, value, options, onchange) => h('label', { class: 'pick' },
+      h('span', { class: 'pick-ico', 'aria-hidden': 'true', text: icon }),
+      h('span', { class: 'pick-label', text: label }),
+      h('select', { onchange: (e) => onchange(e.target.value) }, options.map(([v, t]) => h('option', { value: v, text: t, selected: v === value }))));
     const cityNames = [...new Set([prefs.city || 'Wien', ...(prefs.cities || []).map((c) => c.name)].filter(Boolean))];
-    const cityRow = cityNames.length > 1 ? h('div', { class: 'facets', role: 'group', 'aria-label': 'City' },
-      cityNames.map((n) => subChip('📍 ' + n, n.toLowerCase() === curCity, () => { finder.city = n; rerender(); }))) : null;
-    const kindRow = h('div', { class: 'facets', role: 'group', 'aria-label': 'What' },
-      SEARCH_KINDS.map(([k, label]) => subChip(label, finder.kinds.has(k), () => { finder.kinds.has(k) ? finder.kinds.delete(k) : finder.kinds.add(k); rerender(); })));
+    if (finder.city == null) finder.city = prefs.city || 'Wien';
+    const known = cityNames.some((n) => n.toLowerCase() === finder.city.toLowerCase());
+    const city = h('input', { class: 'input city', value: finder.city, placeholder: 'Which city?', 'aria-label': 'City', enterkeyhint: 'search', hidden: known && !finder.otherCity });
+    city.addEventListener('input', () => { finder.city = city.value; });
+    const what = pick('✨', 'What', [...finder.kinds][0] || '', [['', 'Anything'], ...SEARCH_KINDS.map(([k, l]) => [k, l])], (v) => { finder.kinds = new Set(v ? [v] : []); });
+    const where = pick('📍', 'Where', known && !finder.otherCity ? cityNames.find((n) => n.toLowerCase() === finder.city.toLowerCase()) : '*', [...cityNames.map((n) => [n, n]), ['*', 'Other city…']],
+      (v) => { if (v === '*') { finder.otherCity = true; finder.city = ''; rerender(); setTimeout(() => { const i = document.querySelector('.finder input.city'); if (i) i.focus(); }, 0); } else { finder.otherCity = false; finder.city = v; rerender(); } });
+    const when = pick('📅', 'When', finder.when, [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['weekend', 'This weekend'], ['week', 'Next 7 days'], ['next', 'Next week']], (v) => { finder.when = v; });
+    const text = h('input', { class: 'input', placeholder: 'Anything specific?', value: finder.text, enterkeyhint: 'search' });
+    text.addEventListener('input', () => { finder.text = text.value; });
     const describe = () => {
       const what = SEARCH_KINDS.filter(([k]) => finder.kinds.has(k)).map(([, , q]) => q).join(', ');
       return [what, finder.text.trim()].filter(Boolean).join(' – ') || 'die interessantesten Veranstaltungen';
     };
     const plainWords = () => [SEARCH_KINDS.filter(([k]) => finder.kinds.has(k)).map(([, l]) => l).join(' '), finder.text.trim(), { today: 'today', tomorrow: 'tomorrow', weekend: 'this weekend', week: 'this week', next: 'next week' }[finder.when]].filter(Boolean).join(' ') || 'events';
-    const go1 = h('button', { class: 'btn', type: 'submit', disabled: finder.busy }, finder.busy ? 'Searching…' : 'Find events');
+    const go1 = h('button', { class: 'btn', type: 'submit', disabled: finder.busy }, finder.busy ? 'Searching…' : 'Find');
     const form = h('form', { class: 'panel finder', onsubmit: async (ev) => {
       ev.preventDefault();
       if (!ai) return;
       const [from, to] = whenRange(finder.when);
       finder.busy = true; rerender();
       try {
-        const f = await api('POST', '/events/find', { q: describe(), city: city.value.trim() || 'Wien', from, to });
+        const f = await api('POST', '/events/find', { q: describe(), city: (finder.city || '').trim() || prefs.city || 'Wien', from, to });
         eventsData = eventsData || { finds: [], prefs };
         eventsData.finds = [f, ...(eventsData.finds || []).filter((x) => x.id !== f.id)];
         saveCache();
@@ -803,12 +805,12 @@
       finder.busy = false; rerender();
     } },
       h('h3', null, h('span', { text: 'What’s on?' })),
-      cityRow, whenRow, kindRow,
-      h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px' }, text),
-      h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px' }, h('span', { class: 'hint', style: 'margin:0', text: 'in' }), city, go1),
-      finder.busy ? h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'Looking through your accounts and calendars for ' + city.value + '… up to a minute.') : null,
+      h('div', { class: 'picks' }, what, where, when),
+      city,
+      h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px;gap:8px' }, text, go1),
+      finder.busy ? h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'Looking through your accounts and calendars for ' + (city.value || 'the city') + '… up to a minute.') : null,
       ai ? null : h('p', { class: 'hint', text: 'The live search runs with the Claude API key on the server. Until then, these open a search for you:' }),
-      outsideLinks(plainWords(), city.value));
+      outsideLinks(plainWords(), finder.city || ''));
     return form;
   }
 
