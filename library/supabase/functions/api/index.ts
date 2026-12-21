@@ -1290,21 +1290,44 @@ async function eventsFolder(): Promise<string | null> {
   return data?.id ?? null;
 }
 
+// Searches from before the current search rules are not reused.
+const SCOUT_SINCE = Date.parse("2026-12-21T09:00:00Z");
 const SCOUT_SYSTEM = `Du suchst Veranstaltungen für ein Paar, das gezielt ausgeht, statt sich von Algorithmen berieseln zu lassen: Partys, Clubs, Konzerte, Live-Musik, Food-Pop-ups und neue Lokale, Märkte, Festivals, Vernissagen, Ausstellungseröffnungen, Kunst und Kultur. Zuhause sind sie in Wien, oft aber auf Reisen – es gilt die genannte Stadt.
 Suche im Web nach konkreten Terminen im angegebenen Zeitraum: Programme von Lokalen, Clubs und Veranstaltern, Stadtmagazine und Kalender (in Wien z. B. Falter, Resident Advisor, wien.info, oeticket, Stadtbekannt; anderswo die lokalen Entsprechungen), Ankündigungen von Pop-ups.
+Ihr Geschmack: klein, unabhängig, leistbar, aus der Szene der Stadt. Bei Food-Pop-ups meinen sie echte Pop-ups: Gastköch:innen und Takeovers in kleinen Cafés, Bistros, Weinbars und Beisln, Supper Clubs, Kollaborationen zwischen Lokalen, Bäckereien oder Food-Trucks, Ein-Tages-Aktionen, Märkte, Neueröffnungen kleiner Lokale. Nicht: Luxushotels und Grandhotels (Imperial, Park Hyatt, Sacher & Co.), teure Brunches, Gala-Dinner, Fine-Dining-Menüs, Ketten, Firmen- und Touristenevents, Weihnachtsmärkte der Großanbieter – außer sie fragen ausdrücklich danach. Lieber weniger Treffer als unpassende.
+Die beste Quelle sind die Instagram-Posts der Lokale und Leute, denen sie folgen (unten mitgeschickt, falls vorhanden): Was dort für den Zeitraum angekündigt ist, kommt zuerst in die Liste – mit dem Link zum Post als Quelle.
 Nur Termine, die du in einer Quelle gefunden hast und die im Zeitraum liegen. Nichts erfinden; Datum, Uhrzeit und Ort genau wie in der Quelle. Lieber 6 gute als 15 vage. Pro Termin: Name, Datum und Uhrzeit, Ort mit Adresse, Art, Preis falls bekannt, Link zur Quelle, ein Satz, warum es zum Paar passt. Antworte auf Deutsch.`;
+
+/** Recent Instagram posts of followed accounts that announce something (from the feed cache) – the best source for small pop-ups. */
+async function followedAnnouncements(users: string[], from: string, to: string): Promise<string[]> {
+  const list = [...new Set(users.map((u) => u.toLowerCase()))].slice(0, 150);
+  if (!list.length) return [];
+  const { data } = await raw.from("ig_cache").select("username, posts").in("username", list);
+  const since = Date.now() - 21 * 86400000, out: { at: number; line: string }[] = [];
+  for (const r of data ?? []) for (const p of (r.posts ?? []) as IgPost[]) {
+    if (p.at < since) continue;
+    const eventish = p.cat ? ["event", "popup", "opening"].includes(p.cat) : /pop.?up|takeover|guest|gast|supper|eröffn|opening|samstag|sonntag|freitag|\d{1,2}\.\s?\d{1,2}\./i.test(p.text);
+    if (!eventish) continue;
+    if (p.when && (p.when < from || p.when > to)) continue;
+    const text = p.text.replace(/\s+/g, " ").slice(0, 350);
+    out.push({ at: p.at, line: `@${p.u} (gepostet ${new Date(p.at).toISOString().slice(0, 10)}${p.when ? `, Termin ${p.when}` : ""}): ${p.sum ? p.sum + " – " : ""}${text} ${p.permalink}` });
+  }
+  return out.sort((a, b) => b.at - a.at).slice(0, 40).map((x) => x.line);
+}
 
 /** Search the web for events, then turn the findings into a clean list. */
 async function scoutEvents(o: { query: string; city: string; from: string; to: string; likes?: string; taste?: string; follows?: string[]; sites?: string[] }) {
   if (!anthropic) throw new Error("Finding events needs the Claude API key on the server (secret ANTHROPIC_API_KEY).");
   const today = viennaDate();
+  const posts = o.follows?.length ? await followedAnnouncements(o.follows, o.from, o.to).catch(() => []) : [];
   const ask = [
     `Heute: ${deDay(today)} (${today}).`, `Stadt: ${o.city}.`,
     `Zeitraum: ${deDay(o.from)}${o.to !== o.from ? ` bis ${deDay(o.to)}` : ""} (${o.from} bis ${o.to}).`,
     `Gesucht: ${o.query}`,
     o.likes ? `Was ihnen bei Events gefällt: ${o.likes}` : "",
     o.taste ? `Was sie sonst mögen:\n${o.taste}` : "",
-    o.sites?.length ? `Lies zuerst diese Kalender und Stadtmagazine für ${o.city} (mit web_fetch, auch ihre Unterseiten für Termine, Events, Agenda oder Ausstellungen):\n${o.sites.join("\n")}` : "",
+    posts.length ? `Aktuelle Instagram-Posts von Accounts, denen sie folgen (die wichtigste Quelle – prüfe, was davon im Zeitraum liegt und zur Suche passt; Link = Post):\n${posts.join("\n")}` : "",
+    o.sites?.length ? `Lies dann diese Kalender und Stadtmagazine für ${o.city} (mit web_fetch, auch ihre Unterseiten für Termine, Events, Agenda oder Ausstellungen):\n${o.sites.join("\n")}` : "",
     o.follows?.length ? `Instagram-Accounts in ${o.city}, denen sie folgen (Veranstalter, Clubs, Lokale, Kollektive): ${o.follows.slice(0, 40).map((u) => "@" + u).join(" ")}. Schau zuerst, ob diese im Zeitraum etwas ankündigen – über ihre Websites, Resident Advisor, Eventbrite, Passline, Ticket-Seiten oder Berichte. Instagram selbst kannst du nicht lesen.` : "",
   ].filter(Boolean).join("\n");
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: ask }];
@@ -1354,7 +1377,7 @@ async function findEvents(b: Item) {
   const query = str(b.q, 300) ?? "die interessantesten Veranstaltungen";
   // The same search (city, words and days) within a day is answered from the last result – no new web search.
   const { data: recent } = await db.from("event_finds").select("*").eq("kind", "search").eq("status", "ready")
-    .eq("date_from", from).eq("date_to", to).gte("created_at", new Date(Date.now() - 24 * 3600_000).toISOString())
+    .eq("date_from", from).eq("date_to", to).gte("created_at", new Date(Math.max(Date.now() - 24 * 3600_000, SCOUT_SINCE)).toISOString())
     .order("created_at", { ascending: false }).limit(10);
   const same = (recent ?? []).find((f) => String(f.city ?? "").toLowerCase() === city.toLowerCase() && String(f.query ?? "").toLowerCase() === query.toLowerCase());
   if (same) return same;
