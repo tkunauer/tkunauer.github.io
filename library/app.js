@@ -671,6 +671,7 @@
     if (key === 'today') return [t, t];
     if (key === 'tomorrow') return [plusDays(t, 1), plusDays(t, 1)];
     if (key === 'week') return [t, plusDays(t, 6)];
+    if (key === 'month') return [t, plusDays(t, 30)];
     if (key === 'next') { const wd = asDate(t).getDay(); const mon = plusDays(t, ((8 - wd) % 7) || 7); return [mon, plusDays(mon, 6)]; }
     return weekend(t);
   }
@@ -782,14 +783,14 @@
     const what = pick('✨', 'What', [...finder.kinds][0] || '', [['', 'Anything'], ...SEARCH_KINDS.map(([k, l]) => [k, l])], (v) => { finder.kinds = new Set(v ? [v] : []); });
     const where = pick('📍', 'Where', known && !finder.otherCity ? cityNames.find((n) => n.toLowerCase() === finder.city.toLowerCase()) : '*', [...cityNames.map((n) => [n, n]), ['*', 'Other city…']],
       (v) => { if (v === '*') { finder.otherCity = true; finder.city = ''; rerender(); setTimeout(() => { const i = document.querySelector('.finder input.city'); if (i) i.focus(); }, 0); } else { finder.otherCity = false; finder.city = v; rerender(); } });
-    const when = pick('📅', 'When', finder.when, [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['weekend', 'This weekend'], ['week', 'Next 7 days'], ['next', 'Next week']], (v) => { finder.when = v; });
+    const when = pick('📅', 'When', finder.when, [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['weekend', 'This weekend'], ['week', 'Next 7 days'], ['next', 'Next week'], ['month', 'Next 30 days']], (v) => { finder.when = v; });
     const text = h('input', { class: 'input', placeholder: 'Anything specific?', value: finder.text, enterkeyhint: 'search' });
     text.addEventListener('input', () => { finder.text = text.value; });
     const describe = () => {
       const what = SEARCH_KINDS.filter(([k]) => finder.kinds.has(k)).map(([, , q]) => q).join(', ');
       return [what, finder.text.trim()].filter(Boolean).join(' – ') || 'die interessantesten Veranstaltungen';
     };
-    const plainWords = () => [SEARCH_KINDS.filter(([k]) => finder.kinds.has(k)).map(([, l]) => l).join(' '), finder.text.trim(), { today: 'today', tomorrow: 'tomorrow', weekend: 'this weekend', week: 'this week', next: 'next week' }[finder.when]].filter(Boolean).join(' ') || 'events';
+    const plainWords = () => [SEARCH_KINDS.filter(([k]) => finder.kinds.has(k)).map(([, l]) => l).join(' '), finder.text.trim(), { today: 'today', tomorrow: 'tomorrow', weekend: 'this weekend', week: 'this week', next: 'next week', month: 'this month' }[finder.when]].filter(Boolean).join(' ') || 'events';
     const go1 = h('button', { class: 'btn', type: 'submit', disabled: finder.busy }, finder.busy ? 'Searching…' : 'Find');
     const form = h('form', { class: 'panel finder', onsubmit: async (ev) => {
       ev.preventDefault();
