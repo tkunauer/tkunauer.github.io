@@ -2360,8 +2360,8 @@
       { id: 'tips', label: 'Tips & travel', test: (x) => x.cat === 'tips' || x.cat === 'travel' },
     ];
     let kind = 'all', showHidden = false, lastRes = null;
-    const tk = topic.toLowerCase();
-    const fits = (x) => !(x.fit && x.fit[tk] === false);
+    // Feeds have no AI any more: every post of the accounts you picked is shown.
+    const fits = () => true;
     const draw = () => {
       const res = lastRes; if (!res) return;
       const recent = (res.posts || []).filter((x) => x.at >= since || (x.when && x.when >= todayISO()));
