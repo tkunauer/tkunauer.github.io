@@ -649,7 +649,7 @@
   const KIND_FILTERS = [['food', 'Food', ['food']], ['clubs', 'Clubs & parties', ['club', 'party']], ['music', 'Concerts & live', ['concert', 'live_music', 'festival']],
     ['market', 'Markets', ['market']], ['culture', 'Culture', ['culture', 'other']]];
   const SEARCH_KINDS = [['food', 'Food pop-ups', 'Food-Pop-ups, Supper Clubs und besondere Essens-Events'], ['clubs', 'Clubs', 'Clubnächte und Partys'],
-    ['concerts', 'Concerts', 'Konzerte'], ['live', 'Live music', 'Live-Musik in Bars und kleinen Locations'], ['markets', 'Markets', 'Märkte und Flohmärkte'], ['culture', 'Culture', 'Ausstellungen, Lesungen, Kino und Kultur']];
+    ['concerts', 'Concerts', 'Konzerte'], ['live', 'Live music', 'Live-Musik in Bars und kleinen Locations'], ['listening', 'Listening bars & vinyl', 'Listening Bars und Hi-Fi-Bars, Vinyl-DJ-Abende (nur Platten), Album-Listening-Sessions und Events in Plattenläden'], ['markets', 'Markets', 'Märkte und Flohmärkte'], ['culture', 'Culture', 'Ausstellungen, Lesungen, Kino und Kultur']];
   let eventKind = '';
   const finder = { when: 'weekend', kinds: new Set(), text: '', busy: false, city: null, otherCity: false };
   function isEventsTopic(f) { return !!f && !f.parent_id && /^(events?|veranstaltungen)$/i.test(f.name); }
