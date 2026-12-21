@@ -854,7 +854,35 @@
     ['culture', 'Culture', '🖼', '#15803d'], ['market', 'Markets', '🧺', '#4d7c0f'], ['popup', 'Pop-ups', '✨', '#d97706'], ['other', 'Other', '📍', '#475569']];
   const MAP_SOURCES = [['', 'All sources'], ['instagram', 'Instagram'], ['google', 'Google Maps'], ['claude', 'Claude research']];
   const catOf = (k) => MAP_CATS.find((c) => c[0] === k) || MAP_CATS[MAP_CATS.length - 1];
-  const mapState = { cats: new Set(), src: '', city: null };
+  const mapState = { cats: new Set(), src: '', city: null, view: 'places' };
+  let mapCrews = null; // [{name, users, sites}]
+  const igPulse = new Map(); // username -> {u, name, last_at, error, img, text, permalink}
+  const NEW_DAYS = 3;
+  const isFresh = (a, days) => a && a.last_at && Date.now() - Date.parse(a.last_at) < (days || NEW_DAYS) * 86400000;
+  function ago(iso) {
+    if (!iso) return '';
+    const d = Math.floor((Date.now() - Date.parse(iso)) / 86400000);
+    return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d < 7 ? d + ' days ago' : d < 30 ? Math.floor(d / 7) + (d < 14 ? ' week ago' : ' weeks ago') : d < 365 ? Math.floor(d / 30) + (d < 60 ? ' month ago' : ' months ago') : 'over a year ago';
+  }
+  // Asks the server who posted when (free – Instagram's own data); it loads at most 20 new accounts per call, so keep asking until done.
+  async function pulseUsers(users, onUpdate) {
+    users = [...new Set(users.filter(Boolean))];
+    if (!users.length || isDemo()) return;
+    for (let round = 0; round < 12; round++) {
+      let res;
+      try { res = await api('POST', '/pulse', { users }); } catch (e) { return; }
+      (res.accounts || []).forEach((a) => igPulse.set(a.u, a));
+      onUpdate(res);
+      if (!res.pending || res.slowed) return;
+      await new Promise((ok) => setTimeout(ok, 1200));
+    }
+  }
+  async function loadCrews(force) {
+    if (mapCrews && !force) return mapCrews;
+    if (isDemo()) return (mapCrews = []);
+    try { mapCrews = (await api('GET', '/crews')).crews || []; } catch (e) { mapCrews = []; }
+    return mapCrews;
+  }
   let mapPlaces = null; // [{id, city, name, cat, area, address, lat, lng, instagram, website, source, list, note}]
   let leafletReady = null;
   let liveMap = null;
@@ -903,6 +931,20 @@
 
   const sameCity = (a, b) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
 
+  // City chips: cities that have places or crews, plus home.
+  function fillCityChips(list, prefs) {
+    const chipRow = list.querySelector('.map-cities');
+    if (!chipRow) return;
+    chipRow.textContent = '';
+    const counts = new Map();
+    const bump = (c, n) => { if (!c) return; const k = [...counts.keys()].find((x) => sameCity(x, c)) || c.trim(); counts.set(k, (counts.get(k) || 0) + n); };
+    (mapPlaces || []).forEach((p) => bump(p.city, 1));
+    (mapCrews || []).forEach((c) => bump(c.name, 0));
+    bump(prefs.city || 'Wien', 0);
+    [...counts.entries()].sort((a, b) => b[1] - a[1]).forEach(([c, n]) => chipRow.append(
+      h('button', { class: 'chip' + (sameCity(c, mapState.city) ? ' on' : ''), type: 'button', onclick: () => go('#/map/' + encodeURIComponent(c)) }, c, n ? h('span', { class: 'n', text: ' ' + n }) : null)));
+  }
+
   function renderMap(list, cityParam) {
     if (liveMap) { liveMap.remove(); liveMap = null; }
     const prefs = (eventsData && eventsData.prefs) || { city: 'Wien' };
@@ -924,24 +966,26 @@
       } }, line('pin')));
     list.append(h('div', { class: 'panel map-top' }, search, h('div', { class: 'chips map-cities' })));
 
+    const seg = (v, label) => h('button', { type: 'button', class: 'seg-btn' + (mapState.view === v ? ' on' : ''), 'aria-pressed': mapState.view === v ? 'true' : 'false', text: label, onclick: () => { mapState.view = v; rerender(); } });
+    list.append(h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }, seg('places', 'Places'), seg('crews', 'Crews')));
+    if (mapState.view === 'crews') {
+      loadPlaces().catch(() => (mapPlaces = [])).then(() => loadCrews()).then(() => fillCityChips(list, prefs));
+      return renderCrews(list, rerender);
+    }
+
     const filters = h('div', { class: 'map-filters' });
     const box = h('div', { class: 'map-box' }, h('div', { class: 'map-msg', text: 'Loading the map…' }));
     const info = h('p', { class: 'hint map-info' });
-    list.append(filters, box, info);
+    const recent = h('div', { class: 'map-recent' });
+    list.append(filters, box, info, recent);
     try { list.append(mapActions(rerender)); } catch (e) { console.error(e); }
 
     Promise.all([loadLeaflet(), loadPlaces().catch((e) => { toast(/not found/i.test(e.message) ? 'Places need the new server code – copy it again in Setup' : e.message); return (mapPlaces = []); })]).then(async () => {
       if (!box.isConnected) return;
       const L = window.L;
       const all = mapPlaces || [];
-      // City chips: cities that have places, plus the event cities.
-      const counts = new Map();
-      all.forEach((p) => { const k = p.city.trim(); const hit = [...counts.keys()].find((c) => sameCity(c, k)); counts.set(hit || k, (counts.get(hit || k) || 0) + 1); });
-      [prefs.city, ...(prefs.cities || []).map((c) => c.name)].filter(Boolean).forEach((c) => { if (![...counts.keys()].some((k) => sameCity(k, c))) counts.set(c, 0); });
-      const chipRow = list.querySelector('.map-cities');
-      [...counts.entries()].sort((a, b) => b[1] - a[1]).forEach(([c, n]) => chipRow.append(
-        h('button', { class: 'chip' + (sameCity(c, mapState.city) ? ' on' : ''), type: 'button', onclick: () => go('#/map/' + encodeURIComponent(c)) }, c, n ? h('span', { class: 'n', text: ' ' + n }) : null)));
-
+      await loadCrews();
+      fillCityChips(list, prefs);
       const here = all.filter((p) => sameCity(p.city, mapState.city));
       const srcOk = (p) => !mapState.src || p.source === mapState.src;
       const catOk = (p) => !mapState.cats.size || mapState.cats.has(p.cat);
@@ -968,11 +1012,25 @@
       // OpenStreetMap's own tiles: free, no key (CARTO now wants one). Dark mode dims them with a CSS filter.
       L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
       if (dark) el.classList.add('map-dark');
+      const markers = new Map();
       placed.forEach((p) => {
         const [, , emo, color] = catOf(p.cat);
-        L.marker([p.lat, p.lng], { title: p.name, icon: L.divIcon({ className: 'mk', html: '<span style="background:' + color + '">' + emo + '</span>', iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -14] }) })
+        const mk = L.marker([p.lat, p.lng], { title: p.name, icon: L.divIcon({ className: 'mk', html: '<span style="background:' + color + '">' + emo + '</span>', iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -14] }) })
           .addTo(map).bindPopup(() => placePopup(p, rerender), { maxWidth: 270, minWidth: 220, autoPanPadding: [56, 24] });
+        if (p.instagram) markers.set(p.instagram, [...(markers.get(p.instagram) || []), mk]);
       });
+      // Who posted lately: a dot on the pin, and a short list under the map.
+      const drawPulse = () => {
+        markers.forEach((mks, u) => mks.forEach((mk) => { const el2 = mk.getElement(); if (el2) el2.classList.toggle('mk-new', isFresh(igPulse.get(u))); }));
+        recent.textContent = '';
+        const rows = shown.filter((p) => p.instagram && isFresh(igPulse.get(p.instagram), 7))
+          .sort((a, b) => Date.parse(igPulse.get(b.instagram).last_at) - Date.parse(igPulse.get(a.instagram).last_at)).slice(0, 12);
+        if (!rows.length) return;
+        recent.append(h('div', { class: 'section-title', text: 'Posted lately' }),
+          h('div', { class: 'panel crew-list' }, rows.map((p) => igRow(igPulse.get(p.instagram), p.name, catOf(p.cat)[2]))));
+      };
+      drawPulse();
+      pulseUsers(shown.map((p) => p.instagram), drawPulse);
       if (placed.length) map.fitBounds(L.latLngBounds(placed.map((p) => [p.lat, p.lng])), { padding: [30, 30], maxZoom: 15 });
       else {
         map.setView([48.2082, 16.3738], 12);
@@ -1001,6 +1059,65 @@
       } }));
       setTimeout(() => map.invalidateSize(), 50);
     }).catch((e) => { console.error(e); box.textContent = ''; box.append(h('div', { class: 'map-msg', text: 'The map couldn’t start: ' + (e && e.message || e) })); });
+  }
+
+  // One account row: picture of the newest post, name, when it last posted, the start of the caption. Tap = Instagram.
+  function igRow(a, title, emo, onRemove) {
+    const fresh = !a.error && isFresh(a);
+    const href = igHref('https://www.instagram.com/' + a.u + '/');
+    return h('div', { class: 'crew' + (fresh ? ' fresh' : '') },
+      h('a', { class: 'crew-main', href, target: '_blank', rel: 'noopener' },
+        a.img ? h('img', { class: 'crew-img', src: a.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : h('span', { class: 'crew-img crew-ph', text: emo || '📷' }),
+        h('span', { class: 'crew-meta' },
+          h('strong', null, title || a.name || '@' + a.u, fresh ? h('span', { class: 'crew-dot', title: 'Posted in the last ' + NEW_DAYS + ' days' }) : null),
+          h('small', { text: a.error ? 'Can’t be read – private or not a professional account' : '@' + a.u + (a.last_at ? ' · ' + ago(a.last_at) : ' · nothing posted yet') }),
+          a.text && !a.error ? h('span', { class: 'crew-text', text: a.text }) : null)),
+      onRemove ? h('button', { type: 'button', class: 'feed-x', 'aria-label': 'Remove @' + a.u, text: '✕', onclick: onRemove }) : null);
+  }
+
+  function renderCrews(list, rerender) {
+    const city = mapState.city;
+    const box = h('div', { class: 'crews' }, h('p', { class: 'hint', text: 'Loading…' }));
+    list.append(box);
+    const crewOf = () => (mapCrews || []).find((c) => sameCity(c.name, city));
+    const save = async (users) => {
+      try { mapCrews = (await api('PATCH', '/crews', { city: (crewOf() || {}).name || city, users })).crews || []; draw(); }
+      catch (e) { toast(/not found/i.test(e.message) ? 'Crews need the new server code – copy it again in Setup' : e.message); }
+    };
+    const addIn = h('input', { type: 'text', placeholder: 'Add a collective, e.g. @someone', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+    const add = h('form', { class: 'feed-add', onsubmit: async (e) => {
+      e.preventDefault();
+      const u = addIn.value.trim().toLowerCase().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//, '').replace(/\/.*$/, '');
+      if (!/^[a-z0-9._]{1,30}$/.test(u)) return toast('That isn’t an Instagram name');
+      const users = (crewOf() || { users: [] }).users;
+      if (users.includes(u)) return toast('@' + u + ' is already here');
+      addIn.value = ''; await save([u, ...users]); pulseUsers([u], draw);
+    } }, addIn, h('button', { type: 'submit', text: '＋ Add' }));
+    const status = h('p', { class: 'hint' });
+    function draw() {
+      box.textContent = '';
+      const c = crewOf();
+      const users = (c && c.users) || [];
+      box.append(h('p', { class: 'hint', text: 'Collectives, promoters and magazines in ' + city + ' – accounts without a fixed place. Whoever posted last is on top.' }), add, status);
+      if (!users.length) {
+        box.append(h('div', { class: 'empty' }, h('strong', { text: 'No crews in ' + city + ' yet' }),
+          'Add them above, or let Claude research the city under “Places” – the collectives it finds land here.'));
+        return;
+      }
+      const rows = users.map((u) => igPulse.get(u) || { u, last_at: null })
+        .sort((a, b) => (!!a.error - !!b.error) || (Date.parse(b.last_at || 0) || 0) - (Date.parse(a.last_at || 0) || 0));
+      box.append(h('div', { class: 'panel crew-list' }, rows.map((a) => igRow(a, null, null, () => {
+        if (confirm('Remove @' + a.u + ' from the crews of ' + city + '?')) save(users.filter((x) => x !== a.u));
+      }))));
+      if (c.sites && c.sites.length) box.append(h('div', { class: 'section-title', text: 'Calendars' }),
+        h('div', { class: 'chips map-cities' }, c.sites.map((u) => h('a', { class: 'chip', href: u, target: '_blank', rel: 'noopener', text: u.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') }))));
+    }
+    loadCrews().then(() => {
+      if (!box.isConnected) return;
+      draw();
+      const users = (crewOf() || { users: [] }).users;
+      if (users.length) { status.textContent = 'Checking who posted…'; pulseUsers(users, (res) => { if (!box.isConnected) return; draw(); status.textContent = res.pending ? res.pending + ' accounts still loading' + (res.slowed ? ' · Instagram asked to slow down, more later' : '') : ''; }); }
+    });
   }
 
   function placePopup(p, rerender) {

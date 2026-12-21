@@ -220,6 +220,9 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
     if (req.method === "PATCH" && path === "/events/prefs") return json(await setEventPrefs(body));
     if (req.method === "PATCH" && path === "/feeds") return json(await setFeed(body));
     if (req.method === "POST" && path === "/feed") return json(await readFeed(body));
+    if (req.method === "POST" && path === "/pulse") return json(await pulse(body));
+    if (req.method === "GET" && path === "/crews") return json(await listCrews());
+    if (req.method === "PATCH" && path === "/crews") return json(await setCrew(body));
     if (req.method === "GET" && path === "/places") return json(await listPlaces());
     if (req.method === "POST" && path === "/places/import") return json(await importPlaces(body));
     if (req.method === "DELETE" && parts[0] === "places" && parts[1]) return json(await deletePlace(parts[1]));
@@ -1340,7 +1343,6 @@ async function importPlaces(b: Item) {
   const siteList = (Array.isArray(b.sites) ? b.sites : []).map((x: unknown) => web(typeof x === "object" && x ? (x as Item).url : x)).filter((u: string | null): u is string => !!u);
   if (baseCity && (srcList.length || siteList.length)) {
     const row = await tasteRow();
-    type Crew = { name: string; users: string[]; sites: string[] };
     const crews: Record<string, Crew> = { ...((row.prefs as { crews?: Record<string, Crew> }).crews ?? {}) };
     const k = cityKey(baseCity);
     const cur = crews[k] ?? { name: baseCity, users: [], sites: [] };
@@ -1923,10 +1925,9 @@ function igReason(e: unknown) {
   return err.message || "unknown error";
 }
 
-async function readFeed(b: Item) {
-  const users = [...new Set(strs(b.users, 200).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 150);
-  if (!Deno.env.get("IG_TOKEN")) return { configured: false, posts: [], missing: [], pending: 0 };
-  const { data: rows, error } = await raw.from("ig_cache").select("username, at, posts, error").in("username", users);
+/** Fetches the accounts whose cached posts are older than 3 hours (at most IG_FETCH_CAP per call) and returns the cache. Free – only Instagram's rate limit. */
+async function refreshIg(users: string[]) {
+  const { data: rows, error } = await raw.from("ig_cache").select("username, at, posts, error, name, last_at").in("username", users);
   if (error) throw error;
   // deno-lint-ignore no-explicit-any
   const cache = new Map<string, any>((rows ?? []).map((r: any) => [r.username, r]));
@@ -1957,6 +1958,13 @@ async function readFeed(b: Item) {
     }));
   }
   if (stop === "token") { igAcct = null; throw new Error("The Instagram key (IG_TOKEN) no longer works – make a new one and save it in Supabase" + (igKeyError ? ` (Meta: ${igKeyError})` : "")); }
+  return { cache, stop };
+}
+
+async function readFeed(b: Item) {
+  const users = [...new Set(strs(b.users, 200).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 150);
+  if (!Deno.env.get("IG_TOKEN")) return { configured: false, posts: [], missing: [], pending: 0 };
+  const { cache, stop } = await refreshIg(users);
   const posts: IgPost[] = [];
   const missing: { u: string; reason: string }[] = [];
   for (const u of users) {
@@ -1970,3 +1978,38 @@ async function readFeed(b: Item) {
   return { configured: true, posts, missing, pending: users.filter((u) => !cache.has(u)).length, slowed: stop === "rate", sorted: false };
 }
 
+/** Who posted when: for the map's "new" dots and the crews list. Loads stale accounts in small steps like the feed. */
+async function pulse(b: Item) {
+  const users = [...new Set(strs(b.users, 400).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 300);
+  if (!Deno.env.get("IG_TOKEN") || !users.length) return { accounts: [], pending: 0 };
+  const { cache, stop } = await refreshIg(users);
+  const accounts = users.filter((u) => cache.has(u)).map((u) => {
+    const c = cache.get(u);
+    const p = (c.posts ?? [])[0] as IgPost | undefined;
+    return { u, name: c.name ?? null, last_at: c.last_at ?? (p ? new Date(p.at).toISOString() : null), error: c.error ?? null,
+      img: p ? (p.img || p.poster || null) : null, text: p ? p.text.slice(0, 160) : null, permalink: p?.permalink ?? null };
+  });
+  return { accounts, pending: users.filter((u) => !cache.has(u)).length, slowed: stop === "rate" };
+}
+
+type Crew = { name: string; users: string[]; sites: string[] };
+async function listCrews() {
+  const row = await tasteRow();
+  return { crews: Object.values((row.prefs as { crews?: Record<string, Crew> }).crews ?? {}) };
+}
+/** Sets the crew accounts of one city (add or remove = send the whole list). */
+async function setCrew(b: Item) {
+  const city = str(b.city, 80);
+  if (!city) throw new Error("Which city?");
+  const users = [...new Set(strs(b.users, 400).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 300);
+  const row = await tasteRow();
+  const crews: Record<string, Crew> = { ...((row.prefs as { crews?: Record<string, Crew> }).crews ?? {}) };
+  const k = cityKey(city);
+  crews[k] = { name: crews[k]?.name ?? city, users, sites: crews[k]?.sites ?? [] };
+  const { error } = await db.from("taste").upsert({
+    id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
+    prefs: { ...row.prefs, crews }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+  return { crews: Object.values(crews) };
+}
