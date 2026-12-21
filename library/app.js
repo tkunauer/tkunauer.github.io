@@ -942,8 +942,14 @@
     (mapPlaces || []).forEach((p) => bump(p.city, 1));
     (mapCrews || []).forEach((c) => bump(c.name, 0));
     bump(prefs.city || 'Wien', 0);
-    [...counts.entries()].sort((a, b) => b[1] - a[1]).forEach(([c, n]) => chipRow.append(
+    const all = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    const TOP = 8;
+    const shown = mapState.allCities ? all : all.filter(([c], i) => i < TOP || sameCity(c, mapState.city));
+    shown.forEach(([c, n]) => chipRow.append(
       h('button', { class: 'chip' + (sameCity(c, mapState.city) ? ' on' : ''), type: 'button', onclick: () => go('#/map/' + encodeURIComponent(c)) }, c, n ? h('span', { class: 'n', text: ' ' + n }) : null)));
+    if (all.length > shown.length || mapState.allCities) chipRow.append(h('button', { class: 'chip', type: 'button',
+      text: mapState.allCities ? 'Fewer' : '+' + (all.length - shown.length) + ' more',
+      onclick: () => { mapState.allCities = !mapState.allCities; fillCityChips(list, prefs); } }));
   }
 
   function renderMap(list, cityParam) {

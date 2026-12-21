@@ -1316,9 +1316,16 @@ const PLACE_CATS = ["restaurant", "streetfood", "cafe", "bakery", "bar", "wine",
 const PLACE_SOURCES = ["instagram", "google", "claude"];
 
 async function listPlaces() {
-  const { data, error } = await db.from("map_places").select("id,city,name,cat,area,address,lat,lng,instagram,website,source,list,note,created_at").order("created_at", { ascending: false }).limit(5000);
-  if (error) throw error;
-  return { places: data ?? [] };
+  // The API returns at most 1000 rows per request, so read in pages.
+  const places: Record<string, unknown>[] = [];
+  for (let from = 0; from < 10000; from += 1000) {
+    const { data, error } = await db.from("map_places").select("id,city,name,cat,area,address,lat,lng,instagram,website,source,list,note,created_at")
+      .order("created_at", { ascending: false }).order("id").range(from, from + 999);
+    if (error) throw error;
+    places.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  return { places };
 }
 
 async function deletePlace(id: string) {
