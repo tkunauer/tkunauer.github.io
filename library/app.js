@@ -1888,27 +1888,27 @@
     let hue = 0; for (const ch of x.u) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
     const open = igHref(x.permalink);
     const media = x.img
-      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
+      ? h('span', { class: 'fp-media' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
       : x.video
-        ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('video', { src: x.video + '#t=0.1', muted: true, playsinline: true, preload: 'metadata' }), h('span', { class: 'fp-play', text: '▶' }))
-        : h('a', { class: 'fp-media fp-ph', href: open, target: '_blank', rel: 'noopener', style: '--h:' + hue },
+        ? h('span', { class: 'fp-media' }, h('video', { src: x.video + '#t=0.1', muted: true, playsinline: true, preload: 'metadata' }), h('span', { class: 'fp-play', text: '▶' }))
+        : h('span', { class: 'fp-media fp-ph', style: '--h:' + hue },
           h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: x.reel ? 'Reel – watch on Instagram' : 'Open on Instagram' }));
     const text = (x.text || '').trim();
     const cap = text ? h('p', { class: 'fp-text', text }) : null;
-    const more = text.length > 220 ? h('button', { type: 'button', class: 'fp-more', text: 'more', onclick: () => { cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
+    const more = text.length > 220 ? h('button', { type: 'button', class: 'fp-more', text: 'more', onclick: (e) => { e.preventDefault(); e.stopPropagation(); cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
     const whenTxt = x.when && x.when >= todayISO() ? new Date(x.when + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
     return h('article', { class: 'fp-card' + (offTopic ? ' off' : '') },
       h('header', { class: 'fp-head' },
         h('span', { class: 'fp-ava', style: '--h:' + hue, text: (x.u.replace(/[^a-z0-9]/gi, '')[0] || '@').toUpperCase() }),
         h('span', { class: 'fp-who' }, h('strong', { text: x.u }), h('small', { text: (x.reel ? 'Reel · ' : x.video ? 'Video · ' : '') + ago(x.at) })),
-        whenTxt ? h('span', { class: 'fp-when', text: '📅 ' + whenTxt }) : null),
-      x.sum ? h('p', { class: 'fp-sum', text: x.sum }) : null,
-      offTopic ? h('p', { class: 'fp-off', text: 'Doesn’t fit ' + topic }) : null,
-      media,
-      text ? h('div', { class: 'fp-body' }, cap, more) : null,
-      h('footer', { class: 'fp-actions' },
-        h('a', { class: 'fp-btn', href: open, target: '_blank', rel: 'noopener' }, 'Open on Instagram ↗'),
-        h('button', { type: 'button', class: 'fp-btn fp-remove', onclick: onRemove }, '✕ Remove from ' + topic)));
+        whenTxt ? h('span', { class: 'fp-when', text: '📅 ' + whenTxt }) : null,
+        h('button', { type: 'button', class: 'fp-x', title: 'Remove @' + x.u + ' from ' + topic, 'aria-label': 'Remove @' + x.u + ' from ' + topic, onclick: onRemove }, '✕')),
+      // Tapping the post opens it on Instagram.
+      h('a', { class: 'fp-open', href: open, target: '_blank', rel: 'noopener' },
+        x.sum ? h('p', { class: 'fp-sum', text: x.sum }) : null,
+        offTopic ? h('p', { class: 'fp-off', text: 'Doesn’t fit ' + topic }) : null,
+        media,
+        text ? h('div', { class: 'fp-body' }, cap, more) : null));
   }
 
   // Read a feed right here: the server fetches the newest posts through Instagram's official API.
