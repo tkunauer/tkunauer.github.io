@@ -1827,6 +1827,13 @@ async function discover(u: string): Promise<{ name: string; posts: IgPost[] }> {
   return { name: String(r.business_discovery?.name ?? "").slice(0, 120), posts };
 }
 
+/** Does the key itself still work? (a plain request for our own account) */
+let igKeyError = "";
+async function igKeyWorks() {
+  try { const a = await igAccount(); await graph(`/${a.id}?fields=username`, a.token); igKeyError = ""; return true; }
+  catch (e) { igKeyError = (e instanceof Error ? e.message : String(e)).slice(0, 160); return false; }
+}
+
 function igReason(e: unknown) {
   const err = e as Error & { code?: number; sub?: number };
   if (err.code === 110 || err.sub === 2207013 || /cannot be found|invalid user id|not.*business/i.test(err.message)) return "private, renamed or not a professional account";
@@ -1858,15 +1865,17 @@ async function readFeed(b: Item) {
         cache.set(u, row);
         await raw.from("ig_cache").upsert(row);
       } catch (e) {
-        const why = igReason(e);
-        if (why === "rate" || why === "token") { stop = why; return; }
+        let why = igReason(e);
+        // A permission error can come from one account; only call the key broken when the key itself fails.
+        if (why === "token" && await igKeyWorks()) why = "no access: " + (e instanceof Error ? e.message : String(e)).slice(0, 120);
+        if (why === "rate" || why === "token") { if (!stop) console.warn("instagram stop", why, u, e instanceof Error ? e.message : e, (e as { code?: number }).code); stop = why; return; }
         const row = { username: u, at: new Date().toISOString(), posts: cache.get(u)?.posts ?? [], error: why };
         cache.set(u, row);
         await raw.from("ig_cache").upsert(row);
       }
     }));
   }
-  if (stop === "token") { igAcct = null; throw new Error("The Instagram key (IG_TOKEN) no longer works – make a new one and save it in Supabase"); }
+  if (stop === "token") { igAcct = null; throw new Error("The Instagram key (IG_TOKEN) no longer works – make a new one and save it in Supabase" + (igKeyError ? ` (Meta: ${igKeyError})` : "")); }
   const posts: IgPost[] = [];
   const missing: { u: string; reason: string }[] = [];
   for (const u of users) {
