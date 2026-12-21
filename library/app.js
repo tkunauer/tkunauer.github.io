@@ -2737,9 +2737,16 @@
           const n = (res.posts || []).filter((x) => x.at >= since && !seen.has(x.permalink)).length;
           const next = res;
           if (n) { fresh.hidden = false; fresh.textContent = '↑ ' + n + (n === 1 ? ' new post' : ' new posts') + ' – show'; fresh.onclick = () => { lastRes = next; lastAt = Date.now(); fresh.hidden = true; draw(); stamp(); showMissing(next); window.scrollTo({ top: 0, behavior: 'smooth' }); }; }
-          else { lastRes = { ...next, posts: lastRes.posts.map((x) => (next.posts || []).find((y) => y.permalink === x.permalink) || x) }; lastAt = Date.now(); }
+          else {
+            // Same posts: take the newer details (profile pictures, likes) and redraw only if something gained a picture.
+            const byLink = new Map((next.posts || []).map((y) => [y.permalink, y]));
+            const gained = lastRes.posts.some((x) => !x.pic && byLink.get(x.permalink) && byLink.get(x.permalink).pic);
+            lastRes = { ...next, posts: lastRes.posts.map((x) => byLink.get(x.permalink) || x) }; lastAt = Date.now();
+            if (gained) { draw(); stamp(); }
+          }
         }
-        if (!res.pending || res.slowed) return;
+        // Keep going while accounts are new to the server or due for a refresh.
+        if ((!res.pending && !res.stale) || res.slowed) return;
         await new Promise((ok) => setTimeout(ok, 1500));
       }
     })();

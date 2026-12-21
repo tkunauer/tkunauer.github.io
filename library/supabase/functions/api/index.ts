@@ -2001,13 +2001,14 @@ async function refreshIg(users: string[]) {
     }));
   }
   if (stop === "token") { igAcct = null; throw new Error("The Instagram key (IG_TOKEN) no longer works – make a new one and save it in Supabase" + (igKeyError ? ` (Meta: ${igKeyError})` : "")); }
-  return { cache, stop };
+  // Accounts still waiting for a refresh (the next call does the next batch).
+  return { cache, stop, left: stop ? todo.length : Math.max(0, todo.length - now.length) };
 }
 
 async function readFeed(b: Item) {
   const users = [...new Set(strs(b.users, 200).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 150);
   if (!Deno.env.get("IG_TOKEN")) return { configured: false, posts: [], missing: [], pending: 0 };
-  const { cache, stop } = await refreshIg(users);
+  const { cache, stop, left } = await refreshIg(users);
   const posts: IgPost[] = [];
   const missing: { u: string; reason: string }[] = [];
   for (const u of users) {
@@ -2018,7 +2019,7 @@ async function readFeed(b: Item) {
   }
   posts.sort((x, y) => y.at - x.at);
   // No AI here any more: the feed is simply the newest posts of the accounts you picked (free to load).
-  return { configured: true, posts, missing, pending: users.filter((u) => !cache.has(u)).length, slowed: stop === "rate", sorted: false };
+  return { configured: true, posts, missing, pending: users.filter((u) => !cache.has(u)).length, stale: left, slowed: stop === "rate", sorted: false };
 }
 
 /** Who posted when: for the map's "new" dots and the crews list. Loads stale accounts in small steps like the feed. */
