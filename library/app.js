@@ -2345,7 +2345,6 @@
   function feedTopicIcon(t) { const m = ICON_GUESS.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; }
   function renderFeeds(list) {
     const feeds = (taste && taste.feeds) || [];
-    list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Your own feeds: the newest posts of the accounts you chose, per topic – no algorithm.'));
     if (taste && !Array.isArray(taste.feeds)) {
       list.append(h('div', { class: 'empty' }, h('strong', { text: 'Server update needed' }),
         'Your feeds are already prepared, but your server still runs the old code and does not send them. On the setup page (library/setup.html) tap “Copy server code”, paste it into the Supabase function “api” and deploy – then reload.'));
