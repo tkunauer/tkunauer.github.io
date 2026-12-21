@@ -776,6 +776,11 @@
     const whenRow = h('div', { class: 'facets', role: 'group', 'aria-label': 'When' },
       [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['weekend', 'This weekend'], ['week', 'Next 7 days'], ['next', 'Next week']].map(([k, label]) =>
         subChip(label, finder.when === k, () => { finder.when = k; rerender(); })));
+    // Your cities (home and trips) as one tap; any other city can be typed into the field below.
+    const curCity = (finder.city || prefs.city || 'Wien').trim().toLowerCase();
+    const cityNames = [...new Set([prefs.city || 'Wien', ...(prefs.cities || []).map((c) => c.name)].filter(Boolean))];
+    const cityRow = cityNames.length > 1 ? h('div', { class: 'facets', role: 'group', 'aria-label': 'City' },
+      cityNames.map((n) => subChip('📍 ' + n, n.toLowerCase() === curCity, () => { finder.city = n; rerender(); }))) : null;
     const kindRow = h('div', { class: 'facets', role: 'group', 'aria-label': 'What' },
       SEARCH_KINDS.map(([k, label]) => subChip(label, finder.kinds.has(k), () => { finder.kinds.has(k) ? finder.kinds.delete(k) : finder.kinds.add(k); rerender(); })));
     const describe = () => {
@@ -798,7 +803,7 @@
       finder.busy = false; rerender();
     } },
       h('h3', null, h('span', { text: 'What’s on?' })),
-      whenRow, kindRow,
+      cityRow, whenRow, kindRow,
       h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px' }, text),
       h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-top:8px' }, h('span', { class: 'hint', style: 'margin:0', text: 'in' }), city, go1),
       finder.busy ? h('div', { class: 'thinking' }, h('span', { class: 'spinner' }), 'Searching the web for ' + city.value + '… up to a minute.') : null,
