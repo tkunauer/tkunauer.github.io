@@ -332,14 +332,12 @@
       return li;
     };
 
-    const soon = upcomingCount();
     const chrome = isIOS && store.get(IG_BROWSER_KEY, 'safari') === 'chrome';
     return h('nav', { class: 'side', id: 'side', 'aria-label': 'Library' },
       h('div', { class: 'side-head' }, h('strong', { text: libTitle() }),
         h('button', { class: 'icon-btn ghost', type: 'button', 'aria-label': wide() ? 'Hide menu' : 'Close menu', title: wide() ? 'Hide menu' : 'Close menu', onclick: toggleNav }, line(wide() ? 'sidebar' : 'close'))),
       h('div', { class: 'nav-group' },
         link('#/', 'overview', 'Overview', active === 'home'),
-        link(eventsHref(), 'events', 'Events', active === 'events', soon ? soon + ' soon' : null, 'nav-events'),
         link('#/map', 'pin', 'Map', active === 'map'),
         link('#/feeds', 'feed', 'Feeds', active === 'feeds', ((taste && taste.feeds) || []).length || null)),
       h('div', { class: 'nav-title' }, h('span', { text: 'Topics' }),
@@ -439,20 +437,6 @@
       line('chevron', 'go'));
   }
 
-  // Events get their own block at the top of the overview – what's coming up, or a way in.
-  function eventsBlock() {
-    const today = todayStr();
-    const soon = eventItems().filter((i) => i.event.starts && ['today', 'tomorrow', 'weekend', 'week'].includes(bucketOf(i.event, today)))
-      .sort((a, b) => a.event.starts.localeCompare(b.event.starts)).slice(0, 5);
-    const href = eventsHref();
-    return h('section', { class: 'ev-block', 'aria-label': 'Events' },
-      h('div', { class: 'ev-block-head' },
-        h('a', { class: 'ev-block-title', href }, line('events'), h('span', { text: 'Coming up' })),
-        h('a', { class: 'link-btn', href, text: 'All events ›' })),
-      soon.length ? h('div', { class: 'ev-list' }, soon.map(savedEventRow))
-        : h('div', { class: 'ev-none' }, h('span', { text: 'Nothing planned for the next days.' }), h('a', { class: 'btn small', href }, 'What’s on?')));
-  }
-
   function renderHome(list, rerender) {
     const loose = unsorted();
     if (isDemo()) list.append(h('div', { class: 'demo-banner' }, h('span', { text: 'Demo with sample posts' }), h('button', { class: 'linkish', text: 'Leave', onclick: leaveDemo })));
@@ -464,7 +448,6 @@
     else if (loose.length) list.append(h('a', { class: 'loose', href: '#/inbox' }, line('inbox'),
       h('span', { text: loose.length + (loose.length === 1 ? ' post has' : ' posts have') + ' no topic yet' }), line('chevron', 'go')));
 
-    list.append(eventsBlock());
 
     list.append(h('div', { class: 'section-title' }, h('span', { text: 'Topics' }), h('button', { class: 'link-btn', text: '+ New topic', onclick: () => createFolder(null) })));
     list.append(h('div', { class: 'topics' }, topics().map(topicRow)));
@@ -1219,7 +1202,7 @@
         if (!ta.value.trim() && !(file.files || []).length) throw new Error('Paste Claude’s answer or pick a file first.');
         await loadPlaces(true);
         s.close();
-        toast(total + (total === 1 ? ' place' : ' places') + ' imported' + (extraSources ? ' · ' + extraSources + ' new event sources' : ''));
+        toast(total + (total === 1 ? ' place' : ' places') + ' imported' + (extraSources ? ' · ' + extraSources + ' new crews' : ''));
         go('#/map/' + encodeURIComponent(mapState.city)); rerender();
       } catch (e) { status.textContent = ''; toast(e.message); btn.disabled = false; }
     });

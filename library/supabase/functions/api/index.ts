@@ -1334,24 +1334,23 @@ async function importPlaces(b: Item) {
     const { error } = await db.from("map_places").upsert([...rows.values()], { onConflict: "space,key" });
     if (error) throw error;
   }
-  // Instagram accounts without a fixed place (promoters, magazines, collectives) and calendar sites go to the city's event sources.
+  // Instagram accounts without a fixed place (collectives, promoters, magazines) and calendar sites are kept per city as "crews".
   let sources = 0, sites = 0;
   const srcList = (Array.isArray(b.sources) ? b.sources : []).map((x: unknown) => handle(typeof x === "object" && x ? (x as Item).instagram : x)).filter((u: string | null): u is string => !!u);
-  const placeIg = [...rows.values()].map((r) => r.instagram as string | null).filter((u): u is string => !!u);
   const siteList = (Array.isArray(b.sites) ? b.sites : []).map((x: unknown) => web(typeof x === "object" && x ? (x as Item).url : x)).filter((u: string | null): u is string => !!u);
-  if (baseCity && (srcList.length || placeIg.length || siteList.length)) {
+  if (baseCity && (srcList.length || siteList.length)) {
     const row = await tasteRow();
-    const ev: EventPrefs = row.prefs.events ?? {};
-    const cities = { ...(ev.cities ?? {}) };
+    type Crew = { name: string; users: string[]; sites: string[] };
+    const crews: Record<string, Crew> = { ...((row.prefs as { crews?: Record<string, Crew> }).crews ?? {}) };
     const k = cityKey(baseCity);
-    const cur = cities[k] ?? { name: baseCity, sources: [], hashtags: [] };
-    const nextSources = [...new Set([...(cur.sources ?? []), ...srcList, ...placeIg])].slice(0, 300);
-    const nextSites = [...new Set([...(cur.sites ?? citySites(ev, baseCity)), ...siteList])].slice(0, 20);
-    sources = nextSources.length - (cur.sources ?? []).length; sites = nextSites.length - (cur.sites ?? citySites(ev, baseCity)).length;
-    cities[k] = { ...cur, sources: nextSources, sites: nextSites };
+    const cur = crews[k] ?? { name: baseCity, users: [], sites: [] };
+    const users = [...new Set([...cur.users, ...srcList])].slice(0, 300);
+    const siteSet = [...new Set([...cur.sites, ...siteList])].slice(0, 30);
+    sources = users.length - cur.users.length; sites = siteSet.length - cur.sites.length;
+    crews[k] = { name: cur.name, users, sites: siteSet };
     const { error } = await db.from("taste").upsert({
       id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
-      prefs: { ...row.prefs, events: { ...ev, cities } }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
+      prefs: { ...row.prefs, crews }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
     });
     if (error) throw error;
   }
