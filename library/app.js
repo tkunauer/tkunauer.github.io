@@ -944,7 +944,8 @@
     const filters = h('div', { class: 'map-filters' });
     const box = h('div', { class: 'map-box' }, h('div', { class: 'map-msg', text: 'Loading the map…' }));
     const info = h('p', { class: 'hint map-info' });
-    list.append(filters, box, info, mapActions(rerender));
+    list.append(filters, box, info);
+    try { list.append(mapActions(rerender)); } catch (e) { console.error(e); }
 
     Promise.all([loadLeaflet(), loadPlaces().catch((e) => { toast(e.message); return (mapPlaces = []); })]).then(async () => {
       if (!box.isConnected) return;
@@ -1044,7 +1045,7 @@
     const feeds = (taste && taste.feeds) || [];
     const home = ((eventsData && eventsData.prefs && eventsData.prefs.city) || 'Wien');
     const mine = feeds.filter((f) => !f.city || sameCity(f.city, home)).filter((f) => !/news/i.test(f.topic));
-    return mine.map((f) => f.topic + ': ' + f.users.slice(0, 14).map((u) => '@' + u).join(' ')).join('\n');
+    return mine.map((f) => f.topic + ': ' + (f.users || []).slice(0, 14).map((u) => '@' + u).join(' ')).join('\n');
   }
   function researchPrompt(city) {
     const ex = tasteExamples();
@@ -1067,8 +1068,9 @@
   }
   function instagramPrompt(city) {
     const prefs = (eventsData && eventsData.prefs) || {};
-    const ev = (prefs.cities || []).find((c) => sameCity(c.name, city)) || (sameCity(prefs.city, city) ? prefs : null);
-    const users = [...new Set([...((taste && taste.feeds) || []).filter((f) => f.city && sameCity(f.city, city)).flatMap((f) => f.users), ...((ev && ev.sources) || [])])];
+    // The event sources come as a list only for the current events city (other cities just report a count).
+    const evSources = sameCity(prefs.city, city) && Array.isArray(prefs.sources) ? prefs.sources : [];
+    const users = [...new Set([...((taste && taste.feeds) || []).filter((f) => f.city && sameCity(f.city, city)).flatMap((f) => f.users || []), ...evSources])];
     if (!users.length) return null;
     return 'Hier sind Instagram-Accounts, denen ich in ' + city + ' folge:\n' + users.map((u) => '@' + u).join(' ') + '\n\n'
       + 'Finde heraus, welche davon feste Orte sind (Restaurant, Bar, Café, Club, Galerie, Laden …). Such für jeden die Adresse und das Viertel heraus. '
