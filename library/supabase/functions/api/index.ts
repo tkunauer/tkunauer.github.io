@@ -24,6 +24,7 @@
 //   PATCH  /folders/:id             { name?, parent_id?, icon?, position? }   (icon: key from the app's icon set; position: order in the menu)
 //   DELETE /folders/:id             (items and sub-folders move to the parent)
 //   GET    /events                  -> { prefs, finds, weekend, today, ai }  (starts the weekend preview on Thu–Sun)
+//   GET    /places                  -> { places }   POST /places/import { city, source, list?, places, sources?, sites? }   DELETE /places/:id
 //   POST   /events/find             { q, city?, from?, to?, web? } -> find  (Instagram posts + calendars; web: true adds the paid web search)
 //   GET    /usage                   -> {today, month, limit, by_kind}   (estimated AI costs)
 //   PATCH  /usage                   { daily_usd }                     (0 = no limit)
@@ -219,6 +220,9 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
     if (req.method === "PATCH" && path === "/events/prefs") return json(await setEventPrefs(body));
     if (req.method === "PATCH" && path === "/feeds") return json(await setFeed(body));
     if (req.method === "POST" && path === "/feed") return json(await readFeed(body));
+    if (req.method === "GET" && path === "/places") return json(await listPlaces());
+    if (req.method === "POST" && path === "/places/import") return json(await importPlaces(body));
+    if (req.method === "DELETE" && parts[0] === "places" && parts[1]) return json(await deletePlace(parts[1]));
     if (parts[0] === "interests") {
       if (req.method === "POST" && parts.length === 1) return json(await createInterest(body), 201);
       if (req.method === "POST" && parts[2] === "more") return json(await moreIdeas(parts[1]));
@@ -1278,6 +1282,80 @@ async function setEventPrefs(b: Item) {
   });
   if (error) throw error;
   return eventPrefsOut(next);
+}
+
+// ---------------------------------------------------------------------------
+// The map: places from Instagram accounts, Google Maps lists and city research done in Claude
+// (the research runs in the person's own Claude account and is pasted in here – no API cost).
+// ---------------------------------------------------------------------------
+const PLACE_CATS = ["restaurant", "streetfood", "cafe", "bakery", "bar", "wine", "listening", "club", "live", "culture", "market", "popup", "other"];
+const PLACE_SOURCES = ["instagram", "google", "claude"];
+
+async function listPlaces() {
+  const { data, error } = await db.from("map_places").select("id,city,name,cat,area,address,lat,lng,instagram,website,source,list,note,created_at").order("created_at", { ascending: false }).limit(5000);
+  if (error) throw error;
+  return { places: data ?? [] };
+}
+
+async function deletePlace(id: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error("Unknown place");
+  const { error } = await db.from("map_places").delete().eq("id", id);
+  if (error) throw error;
+  return { ok: true };
+}
+
+/** Takes the JSON from Claude (or a Google Maps export turned into it): places, plus Instagram sources and calendar sites for the city. */
+async function importPlaces(b: Item) {
+  const num = (v: unknown, lim: number) => { const n = typeof v === "number" ? v : typeof v === "string" ? parseFloat(v) : NaN; return isFinite(n) && Math.abs(n) <= lim ? n : null; };
+  const handle = (v: unknown) => { const u = (str(v, 200) ?? "").toLowerCase().replace(/^https?:\/\/(www\.)?instagram\.com\//, "").replace(/^@/, "").replace(/[/?#].*$/, ""); return USER_RE.test(u) ? u : null; };
+  const web = (v: unknown) => { const u = str(v, 500); if (!u) return null; const w = /^https?:\/\//i.test(u) ? u : "https://" + u; try { return new URL(w).hostname.includes(".") ? w : null; } catch { return null; } };
+  const baseCity = str(b.city, 80);
+  const source = PLACE_SOURCES.includes(String(b.source)) ? String(b.source) : "claude";
+  const list = str(b.list, 80);
+  const raws = Array.isArray(b.places) ? b.places.slice(0, 600) : [];
+  const rows = new Map<string, Record<string, unknown>>();
+  for (const p of raws) {
+    if (!p || typeof p !== "object") continue;
+    const name = str(p.name, 120), city = str(p.city, 80) ?? baseCity;
+    if (!name || !city) continue;
+    const cat = String(p.category ?? p.cat ?? "").toLowerCase();
+    const lat = num(p.lat, 90), lng = num(p.lng ?? p.lon, 180);
+    const key = (name + "|" + city).toLowerCase().replace(/\s+/g, " ");
+    rows.set(key, {
+      key, city, name, cat: PLACE_CATS.includes(cat) ? cat : "other",
+      area: str(p.area ?? p.neighborhood, 80), address: str(p.address, 200),
+      lat: lat != null && lng != null ? lat : null, lng: lat != null && lng != null ? lng : null,
+      instagram: handle(p.instagram), website: web(p.website ?? p.url),
+      source: PLACE_SOURCES.includes(String(p.source)) ? String(p.source) : source, list: str(p.list, 80) ?? list,
+      note: str(p.why ?? p.note, 300),
+    });
+  }
+  if (rows.size) {
+    const { error } = await db.from("map_places").upsert([...rows.values()], { onConflict: "space,key" });
+    if (error) throw error;
+  }
+  // Instagram accounts without a fixed place (promoters, magazines, collectives) and calendar sites go to the city's event sources.
+  let sources = 0, sites = 0;
+  const srcList = (Array.isArray(b.sources) ? b.sources : []).map((x: unknown) => handle(typeof x === "object" && x ? (x as Item).instagram : x)).filter((u: string | null): u is string => !!u);
+  const placeIg = [...rows.values()].map((r) => r.instagram as string | null).filter((u): u is string => !!u);
+  const siteList = (Array.isArray(b.sites) ? b.sites : []).map((x: unknown) => web(typeof x === "object" && x ? (x as Item).url : x)).filter((u: string | null): u is string => !!u);
+  if (baseCity && (srcList.length || placeIg.length || siteList.length)) {
+    const row = await tasteRow();
+    const ev: EventPrefs = row.prefs.events ?? {};
+    const cities = { ...(ev.cities ?? {}) };
+    const k = cityKey(baseCity);
+    const cur = cities[k] ?? { name: baseCity, sources: [], hashtags: [] };
+    const nextSources = [...new Set([...(cur.sources ?? []), ...srcList, ...placeIg])].slice(0, 300);
+    const nextSites = [...new Set([...(cur.sites ?? citySites(ev, baseCity)), ...siteList])].slice(0, 20);
+    sources = nextSources.length - (cur.sources ?? []).length; sites = nextSites.length - (cur.sites ?? citySites(ev, baseCity)).length;
+    cities[k] = { ...cur, sources: nextSources, sites: nextSites };
+    const { error } = await db.from("taste").upsert({
+      id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
+      prefs: { ...row.prefs, events: { ...ev, cities } }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
+    });
+    if (error) throw error;
+  }
+  return { places: rows.size, sources, sites };
 }
 
 /** The "Events" topic; created (with its own tab) the first time an event is saved. */

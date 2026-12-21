@@ -340,6 +340,7 @@
       h('div', { class: 'nav-group' },
         link('#/', 'overview', 'Overview', active === 'home'),
         link(eventsHref(), 'events', 'Events', active === 'events', soon ? soon + ' soon' : null, 'nav-events'),
+        link('#/map', 'pin', 'Map', active === 'map'),
         link('#/feeds', 'feed', 'Feeds', active === 'feeds', ((taste && taste.feeds) || []).length || null)),
       h('div', { class: 'nav-title' }, h('span', { text: 'Topics' }),
         h('button', { class: 'nav-add', type: 'button', 'aria-label': 'New topic', title: 'New topic', onclick: () => createFolder(null) }, icon('plus'))),
@@ -367,10 +368,11 @@
     const isTaste = r.kind === 'taste';
     const isPlaces = r.kind === 'places';
     const isFeeds = r.kind === 'feeds';
+    const isMap = r.kind === 'map';
     const top = folder ? topOf(folder.id) : isPlaces ? travelTopic() : null;
     const isEvents = r.kind === 'events' || isEventsTopic(top);
-    const title = isEvents ? 'Events' : isPlaces ? 'Places' : isFeeds ? 'Feeds' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
-    const titleIcon = isFeeds ? 'feed' : isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox ? 'inbox' : null;
+    const title = isMap ? 'Map' : isEvents ? 'Events' : isPlaces ? 'Places' : isFeeds ? 'Feeds' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
+    const titleIcon = isMap ? 'pin' : isFeeds ? 'feed' : isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox ? 'inbox' : null;
     const searchInput = h('input', { type: 'search', placeholder: isPlaces ? 'Search places…' : top && !isEvents ? 'Search in ' + top.name + '…' : 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
     searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
 
@@ -381,20 +383,21 @@
         folder && !isEventsTopic(folder) ? h('button', { class: 'icon-btn', 'aria-label': 'Options for ' + folder.name, onclick: () => folderMenu(folder) }, icon('more')) : null,
         inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
         h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear'))),
-      isFeeds ? null : h('div', { class: 'search' }, icon('search'), searchInput));
+      isFeeds || isMap ? null : h('div', { class: 'search' }, icon('search'), searchInput));
 
     const onPath = new Set(folder ? pathOf(folder.id).map((f) => f.id) : isPlaces && top ? [top.id] : []);
-    const active = isFeeds ? 'feeds' : isEvents ? 'events' : isTaste ? 'taste' : isInbox ? 'inbox' : folder ? folder.id : isPlaces && top ? top.id : 'home';
+    const active = isMap ? 'map' : isFeeds ? 'feeds' : isEvents ? 'events' : isTaste ? 'taste' : isInbox ? 'inbox' : folder ? folder.id : isPlaces && top ? top.id : 'home';
     const list = h('main', { id: 'list' });
     app.append(h('div', { class: 'shell' },
       sideNav(active, onPath),
       h('div', { class: 'scrim', onclick: closeNav }),
       h('div', { class: 'content' }, header, list)),
-      isFeeds ? null : h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder && !isEvents ? folder.id : isPlaces && top ? top.id : null) }, icon('plus')));
+      ...(isFeeds || isMap ? [] : [h('button', { class: 'fab', 'aria-label': 'Save a link', onclick: () => openAdd(folder && !isEvents ? folder.id : isPlaces && top ? top.id : null) }, icon('plus'))]));
 
     function renderList() {
       list.textContent = '';
       if (isPlaces) return renderPlaces(list, r.id);
+      if (isMap) return renderMap(list, r.id);
       if (isFeeds) return r.id ? renderFeedRead(list, r.id) : renderFeeds(list);
       if (query.trim()) return renderSearch(list, query.trim(), isEvents ? null : top, renderList);
       if (isInbox) return renderUnsorted(list, renderList);
@@ -857,10 +860,374 @@
     return h('details', { class: 'panel' }, h('summary', { text: 'Our event taste & sources' }), form);
   }
 
+  /* ================================================================ *
+   * Map – every place we like, from Instagram accounts, Google Maps lists and city research in Claude.
+   * The research runs in your own Claude account (no API cost); its answer is pasted back here.
+   * ================================================================ */
+  const MAP_CATS = [
+    ['restaurant', 'Restaurants', '🍽', '#c2410c'], ['streetfood', 'Street food', '🌮', '#ea580c'], ['cafe', 'Cafés', '☕', '#92400e'],
+    ['bakery', 'Bakeries', '🥐', '#b45309'], ['bar', 'Bars', '🍸', '#6d28d9'], ['wine', 'Wine bars', '🍷', '#9f1239'],
+    ['listening', 'Listening bars', '🎧', '#1d4ed8'], ['club', 'Clubs', '🪩', '#a21caf'], ['live', 'Live music', '🎷', '#0e7490'],
+    ['culture', 'Culture', '🖼', '#15803d'], ['market', 'Markets', '🧺', '#4d7c0f'], ['popup', 'Pop-ups', '✨', '#d97706'], ['other', 'Other', '📍', '#475569']];
+  const MAP_SOURCES = [['', 'All sources'], ['instagram', 'Instagram'], ['google', 'Google Maps'], ['claude', 'Claude research']];
+  const catOf = (k) => MAP_CATS.find((c) => c[0] === k) || MAP_CATS[MAP_CATS.length - 1];
+  const mapState = { cats: new Set(), src: '', city: null };
+  let mapPlaces = null; // [{id, city, name, cat, area, address, lat, lng, instagram, website, source, list, note}]
+  let leafletReady = null;
+  let liveMap = null;
+  const GEO_KEY = 'library-geo';
+
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve();
+    if (leafletReady) return leafletReady;
+    const base = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/';
+    document.head.append(h('link', { rel: 'stylesheet', href: base + 'leaflet.min.css' }));
+    leafletReady = new Promise((ok, fail) => {
+      const s = h('script', { src: base + 'leaflet.min.js' });
+      s.onload = ok; s.onerror = () => { leafletReady = null; fail(new Error('The map couldn’t load – check the connection.')); };
+      document.head.append(s);
+    });
+    return leafletReady;
+  }
+
+  // Addresses and cities to coordinates via OpenStreetMap (free, one request a second), remembered on the device.
+  let geoLast = 0;
+  async function geocode(q) {
+    const key = q.trim().toLowerCase();
+    const memo = store.get(GEO_KEY, {});
+    if (key in memo) return memo[key];
+    const wait = geoLast + 1100 - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    geoLast = Date.now();
+    let hit = null;
+    try {
+      const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q));
+      const [r] = await res.json();
+      if (r) hit = { lat: +r.lat, lng: +r.lon, box: r.boundingbox ? r.boundingbox.map(Number) : null };
+    } catch (e) { return null; }
+    const keys = Object.keys(memo); if (keys.length > 800) keys.slice(0, 200).forEach((k) => delete memo[k]);
+    memo[key] = hit; store.set(GEO_KEY, memo);
+    return hit;
+  }
+
+  async function loadPlaces(force) {
+    if (mapPlaces && !force) return mapPlaces;
+    if (isDemo()) return (mapPlaces = []);
+    const res = await api('GET', '/places');
+    mapPlaces = res.places || [];
+    return mapPlaces;
+  }
+
+  const sameCity = (a, b) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+
+  function renderMap(list, cityParam) {
+    if (liveMap) { liveMap.remove(); liveMap = null; }
+    const prefs = (eventsData && eventsData.prefs) || { city: 'Wien' };
+    if (cityParam) mapState.city = cityParam;
+    if (!mapState.city) mapState.city = prefs.city || 'Wien';
+    const rerender = () => renderMain({ kind: 'map', id: mapState.city });
+
+    const cityInput = h('input', { class: 'input', type: 'search', value: mapState.city, placeholder: 'Go to a city…', 'aria-label': 'City', enterkeyhint: 'go' });
+    const search = h('form', { class: 'map-search', onsubmit: (e) => {
+      e.preventDefault(); const c = cityInput.value.trim(); if (!c) return;
+      mapState.city = c; cityInput.blur(); go('#/map/' + encodeURIComponent(c));
+    } }, cityInput, h('button', { class: 'btn', type: 'submit', text: 'Go' }),
+      h('button', { class: 'icon-btn map-locate', type: 'button', 'aria-label': 'Where am I', title: 'Where am I', onclick: () => {
+        if (!liveMap || !navigator.geolocation) return toast('Location isn’t available');
+        navigator.geolocation.getCurrentPosition((p) => {
+          liveMap.setView([p.coords.latitude, p.coords.longitude], 15);
+          window.L.circleMarker([p.coords.latitude, p.coords.longitude], { radius: 7, color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }).addTo(liveMap);
+        }, () => toast('Location isn’t allowed'), { enableHighAccuracy: true, timeout: 10000 });
+      } }, line('pin')));
+    list.append(h('div', { class: 'panel map-top' }, search, h('div', { class: 'chips map-cities' })));
+
+    const filters = h('div', { class: 'map-filters' });
+    const box = h('div', { class: 'map-box' }, h('div', { class: 'map-msg', text: 'Loading the map…' }));
+    const info = h('p', { class: 'hint map-info' });
+    list.append(filters, box, info, mapActions(rerender));
+
+    Promise.all([loadLeaflet(), loadPlaces().catch((e) => { toast(e.message); return (mapPlaces = []); })]).then(async () => {
+      if (!box.isConnected) return;
+      const L = window.L;
+      const all = mapPlaces || [];
+      // City chips: cities that have places, plus the event cities.
+      const counts = new Map();
+      all.forEach((p) => { const k = p.city.trim(); const hit = [...counts.keys()].find((c) => sameCity(c, k)); counts.set(hit || k, (counts.get(hit || k) || 0) + 1); });
+      [prefs.city, ...(prefs.cities || []).map((c) => c.name)].filter(Boolean).forEach((c) => { if (![...counts.keys()].some((k) => sameCity(k, c))) counts.set(c, 0); });
+      const chipRow = list.querySelector('.map-cities');
+      [...counts.entries()].sort((a, b) => b[1] - a[1]).forEach(([c, n]) => chipRow.append(
+        h('button', { class: 'chip' + (sameCity(c, mapState.city) ? ' on' : ''), type: 'button', onclick: () => go('#/map/' + encodeURIComponent(c)) }, c, n ? h('span', { class: 'n', text: ' ' + n }) : null)));
+
+      const here = all.filter((p) => sameCity(p.city, mapState.city));
+      const srcOk = (p) => !mapState.src || p.source === mapState.src;
+      const catOk = (p) => !mapState.cats.size || mapState.cats.has(p.cat);
+      // Category chips with counts (for the chosen source), then the source picker.
+      const catCount = (k) => here.filter((p) => srcOk(p) && p.cat === k).length;
+      const catChips = h('div', { class: 'chips map-cats' },
+        h('button', { class: 'chip' + (mapState.cats.size ? '' : ' on'), type: 'button', onclick: () => { mapState.cats.clear(); rerender(); } }, 'All'),
+        MAP_CATS.filter(([k]) => catCount(k) || mapState.cats.has(k)).map(([k, label, emo]) => h('button', { class: 'chip' + (mapState.cats.has(k) ? ' on' : ''), type: 'button', onclick: () => {
+          if (mapState.cats.has(k)) mapState.cats.delete(k); else mapState.cats.add(k); rerender();
+        } }, emo + ' ' + label, h('span', { class: 'n', text: ' ' + catCount(k) }))));
+      const srcPick = h('label', { class: 'pick map-src' }, h('span', { class: 'pick-ico', 'aria-hidden': 'true', text: '🗂' }), h('span', { class: 'pick-label', text: 'Source' }),
+        h('select', { onchange: (e) => { mapState.src = e.target.value; rerender(); } },
+          MAP_SOURCES.map(([v, t]) => h('option', { value: v, selected: v === mapState.src, text: t + (v ? ' · ' + here.filter((p) => p.source === v).length : '') }))));
+      if (here.length) filters.append(catChips, srcPick);
+
+      const shown = here.filter((p) => srcOk(p) && catOk(p));
+      const placed = shown.filter((p) => p.lat != null && p.lng != null);
+      box.textContent = '';
+      const el = h('div', { class: 'map' });
+      box.append(el);
+      const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+      const map = L.map(el, { zoomControl: true, attributionControl: true });
+      liveMap = map;
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/' + (dark ? 'dark_all' : 'voyager') + '/{z}/{x}/{y}{r}.png', {
+        maxZoom: 19, subdomains: 'abcd', attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © <a href="https://carto.com/attributions">CARTO</a>' }).addTo(map);
+      placed.forEach((p) => {
+        const [, , emo, color] = catOf(p.cat);
+        L.marker([p.lat, p.lng], { title: p.name, icon: L.divIcon({ className: 'mk', html: '<span style="background:' + color + '">' + emo + '</span>', iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -14] }) })
+          .addTo(map).bindPopup(() => placePopup(p, rerender), { maxWidth: 270, minWidth: 220, autoPanPadding: [56, 24] });
+      });
+      if (placed.length) map.fitBounds(L.latLngBounds(placed.map((p) => [p.lat, p.lng])), { padding: [30, 30], maxZoom: 15 });
+      else {
+        map.setView([48.2082, 16.3738], 12);
+        const g = await geocode(mapState.city);
+        if (g && liveMap === map) { if (g.box) map.fitBounds([[g.box[0], g.box[2]], [g.box[1], g.box[3]]]); else map.setView([g.lat, g.lng], 12); }
+        else if (!g) toast('Couldn’t find “' + mapState.city + '”');
+      }
+      const missing = shown.length - placed.length;
+      info.textContent = here.length
+        ? placed.length + (placed.length === 1 ? ' place' : ' places') + ' on the map' + (missing ? ' · ' + missing + ' without an address' : '')
+        : 'No places in ' + mapState.city + ' yet. Let Claude research the city, or import your Google Maps lists.';
+      if (missing) info.append(' ', h('button', { class: 'linkish', type: 'button', text: 'Find them', onclick: async (e) => {
+        e.target.disabled = true;
+        const fixed = [];
+        for (const p of shown.filter((x) => x.lat == null)) {
+          info.firstChild.textContent = 'Looking up ' + p.name + '…';
+          const g = (p.address && await geocode(p.address)) || await geocode([p.name, p.area, p.city].filter(Boolean).join(', '));
+          if (g) fixed.push({ ...p, category: p.cat, why: p.note, lat: g.lat, lng: g.lng });
+        }
+        if (fixed.length) {
+          const byCity = new Map(); fixed.forEach((p) => { if (!byCity.has(p.city)) byCity.set(p.city, []); byCity.get(p.city).push(p); });
+          for (const [city, ps] of byCity) await api('POST', '/places/import', { city, places: ps });
+          await loadPlaces(true);
+        }
+        toast(fixed.length + ' found'); rerender();
+      } }));
+      setTimeout(() => map.invalidateSize(), 50);
+    }).catch((e) => { box.textContent = ''; box.append(h('div', { class: 'map-msg', text: e.message })); });
+  }
+
+  function placePopup(p, rerender) {
+    const [, label, emo] = catOf(p.cat);
+    const route = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([p.name, p.address || p.area, p.city].filter(Boolean).join(', '));
+    const src = { instagram: 'Instagram', google: 'Google Maps' + (p.list ? ' · ' + p.list : ''), claude: 'Claude research' }[p.source] || p.source;
+    return h('div', { class: 'mpop' },
+      h('strong', { text: p.name }),
+      h('div', { class: 'mpop-meta', text: emo + ' ' + [label, p.area].filter(Boolean).join(' · ') }),
+      p.address ? h('div', { class: 'mpop-addr', text: p.address }) : null,
+      p.note ? h('p', { text: p.note }) : null,
+      h('div', { class: 'mpop-btns' },
+        p.instagram ? h('a', { class: 'btn small', href: igHref('https://www.instagram.com/' + p.instagram + '/'), target: '_blank', rel: 'noopener', text: '@' + p.instagram }) : null,
+        h('a', { class: 'btn small secondary', href: route, target: '_blank', rel: 'noopener', text: 'Route' }),
+        p.website ? h('a', { class: 'btn small secondary', href: p.website, target: '_blank', rel: 'noopener', text: 'Website' }) : null),
+      h('div', { class: 'mpop-foot' }, h('span', { text: src }),
+        h('button', { class: 'linkish', type: 'button', text: 'Remove', onclick: async () => {
+          if (!confirm('Remove ' + p.name + ' from the map?')) return;
+          try { await api('DELETE', '/places/' + p.id); mapPlaces = (mapPlaces || []).filter((x) => x.id !== p.id); rerender(); } catch (e) { toast(e.message); }
+        } })));
+  }
+
+  /* ---------- the prompts for your Claude account ---------- */
+  const PLACE_JSON = '{\n  "city": "…", "country": "…", "source": "%SRC%",\n  "places": [\n    { "name": "…", "category": "restaurant | streetfood | cafe | bakery | bar | wine | listening | club | live | culture | market | popup | other",\n      "area": "Viertel", "address": "Straße Nr, PLZ Stadt", "lat": 0.0, "lng": 0.0,\n      "instagram": "handle ohne @", "website": "https://…", "why": "ein kurzer Satz auf Deutsch" }\n  ],\n  "sources": [ { "instagram": "handle", "name": "…", "why": "…" } ],\n  "sites": [ "https://…" ]\n}';
+  function tasteExamples() {
+    const feeds = (taste && taste.feeds) || [];
+    const home = ((eventsData && eventsData.prefs && eventsData.prefs.city) || 'Wien');
+    const mine = feeds.filter((f) => !f.city || sameCity(f.city, home)).filter((f) => !/news/i.test(f.topic));
+    return mine.map((f) => f.topic + ': ' + f.users.slice(0, 14).map((u) => '@' + u).join(' ')).join('\n');
+  }
+  function researchPrompt(city) {
+    const ex = tasteExamples();
+    return 'Recherchiere für mich ' + city + ': Orte und Instagram-Accounts, die zu meinem Geschmack passen. Das Ergebnis importiere ich in meine eigene Karte.\n\n'
+      + 'Mein Geschmack:\n'
+      + '- Gutes, ehrliches Essen: kleine unabhängige Restaurants und Bistros, Street Food, Taquerías, Pizza, Bäckereien, Specialty Coffee\n'
+      + '- Naturwein- und kleine Weinbars, gute Cocktailbars ohne Schickimicki\n'
+      + '- Echte Pop-ups: Gastköche, Takeovers, Supper Clubs, Food Trucks, Märkte\n'
+      + '- Listening Bars mit Hi-Fi-Anlage, Vinyl-DJ-Abende, Plattenläden\n'
+      + '- Clubs und Kollektive mit gutem Sound, Live-Musik und Jazz in kleinen Locations\n'
+      + '- Galerien, Off-Spaces und Kulturorte mit Programm\n'
+      + '- Nicht: Luxushotels, Fine Dining, Ketten, Touristenfallen, teure Brunches\n'
+      + (ex ? '\nZur Orientierung – denen folge ich zu Hause auf Instagram:\n' + ex + '\n' : '')
+      + '\nSo gehst du vor:\n'
+      + '1. Nutze die Websuche: lokale Stadtmagazine, Food-Blogs, Listen von Einheimischen, Resident Advisor, Time Out (nur als Ausgangspunkt).\n'
+      + '2. Prüfe jeden Ort: gibt es ihn noch, Adresse, Viertel. Instagram-Handle nur, wenn du ihn wirklich gefunden hast – sonst leer lassen, nicht raten.\n'
+      + '3. Ziel: 40–80 Orte, gut über die Kategorien verteilt. Koordinaten nur, wenn du sie sicher weißt – sonst weglassen, meine Karte sucht die Adresse selbst.\n'
+      + '4. Unter "sources": Instagram-Accounts ohne festen Ort, die Events und Pop-ups in ' + city + ' ankündigen (Stadtmagazine, Kollektive, Food-Creator). Unter "sites": Websites mit Veranstaltungskalendern.\n\n'
+      + 'Schreib eine kurze Zusammenfassung und gib am Ende genau einen ```json-Block in diesem Format aus:\n' + PLACE_JSON.replace('%SRC%', 'claude');
+  }
+  function instagramPrompt(city) {
+    const prefs = (eventsData && eventsData.prefs) || {};
+    const ev = (prefs.cities || []).find((c) => sameCity(c.name, city)) || (sameCity(prefs.city, city) ? prefs : null);
+    const users = [...new Set([...((taste && taste.feeds) || []).filter((f) => f.city && sameCity(f.city, city)).flatMap((f) => f.users), ...((ev && ev.sources) || [])])];
+    if (!users.length) return null;
+    return 'Hier sind Instagram-Accounts, denen ich in ' + city + ' folge:\n' + users.map((u) => '@' + u).join(' ') + '\n\n'
+      + 'Finde heraus, welche davon feste Orte sind (Restaurant, Bar, Café, Club, Galerie, Laden …). Such für jeden die Adresse und das Viertel heraus. '
+      + 'Accounts ohne festen Ort (Creator, Magazine, Kollektive) lass weg. Erfinde nichts – wenn du einen Ort nicht sicher zuordnen kannst, lass ihn weg.\n\n'
+      + 'Gib am Ende genau einen ```json-Block in diesem Format aus (instagram = der Handle aus meiner Liste, "sources" und "sites" leer lassen):\n' + PLACE_JSON.replace('%SRC%', 'instagram');
+  }
+  async function openInClaude(prompt) {
+    try { await navigator.clipboard.writeText(prompt); toast('Prompt copied – paste it in Claude if it isn’t there'); } catch (e) { /* the link carries it */ }
+    window.open(prompt.length < 6000 ? claudeLink(prompt) : 'https://claude.ai/new', '_blank', 'noopener');
+  }
+
+  function mapActions(rerender) {
+    const city = mapState.city;
+    const igp = instagramPrompt(city);
+    return h('div', { class: 'panel map-actions' },
+      h('h3', { text: 'Add places' }),
+      h('button', { class: 'map-act', type: 'button', onclick: () => openInClaude(researchPrompt(city)) },
+        h('span', { class: 'map-act-ico', text: '🔎' }), h('span', null, h('strong', { text: 'Research ' + city + ' in Claude' }),
+          h('small', { text: 'Opens your Claude account with a prepared prompt – no API cost. Then copy the answer back here.' }))),
+      igp ? h('button', { class: 'map-act', type: 'button', onclick: () => openInClaude(igp) },
+        h('span', { class: 'map-act-ico', text: '📸' }), h('span', null, h('strong', { text: 'Put my Instagram accounts on the map' }),
+          h('small', { text: 'Claude finds the addresses of the places you follow in ' + city + '.' }))) : null,
+      h('button', { class: 'map-act', type: 'button', onclick: () => openImport(rerender) },
+        h('span', { class: 'map-act-ico', text: '📥' }), h('span', null, h('strong', { text: 'Import' }),
+          h('small', { text: 'Claude’s answer, or your Google Maps lists (Google Takeout).' }))));
+  }
+
+  /* ---------- import: Claude's JSON, Google Takeout "Saved Places.json", list CSVs ---------- */
+  function parseJsonLoose(text) {
+    const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const body = fence ? fence[1] : text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
+    return JSON.parse(body);
+  }
+  function parseCsv(text) {
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === ',') { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    const head = (rows.shift() || []).map((x) => x.trim().toLowerCase());
+    return rows.filter((r) => r.some((x) => x.trim())).map((r) => Object.fromEntries(head.map((k, i) => [k, (r[i] || '').trim()])));
+  }
+  function guessCat(text) {
+    const t = (text || '').toLowerCase();
+    const rules = [['listening', /listening|hi-?fi|vinyl|record bar|kissa/], ['wine', /wein|wine|vino|vinos|natural/], ['bakery', /bäck|bakery|panader|boulang|croissant/],
+      ['cafe', /caf[eé]|coffee|kaffee|tostador|espresso/], ['club', /club|disco/], ['live', /jazz|live|konzert|concert/], ['market', /markt|market|mercado|feria/],
+      ['culture', /galer|gallery|museum|theater|teatro|kunst|art space/], ['streetfood', /taco|taquer|burger|kebab|dumpling|street|empanad|pizza al taglio|sandwich/],
+      ['bar', /\bbar\b|cocktail|pub|bier|beer|cervec/], ['restaurant', /restaur|bistro|trattoria|osteria|beisl|wirtshaus|parrilla|ramen|sushi|pizza|kitchen|küche|cocina|comedor/]];
+    const hit = rules.find(([, re]) => re.test(t));
+    return hit ? hit[0] : 'other';
+  }
+  const cityFromAddress = (a) => {
+    const parts = (a || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (parts.length < 2) return null;
+    const c = parts[parts.length - 2].replace(/^[A-Z]?\d[\d\s-]*\s*/, '').replace(/\s*\d{4,5}$/, '').trim();
+    return c || null;
+  };
+  function fromTakeout(geo, fallbackCity) {
+    return (geo.features || []).map((f) => {
+      const pr = f.properties || {};
+      const loc = pr.location || pr.Location || {};
+      const c = (f.geometry && f.geometry.coordinates) || [];
+      const gc = loc['Geo Coordinates'] || {};
+      const lat = c[1] || +gc.Latitude || null, lng = c[0] || +gc.Longitude || null;
+      const name = loc.name || loc['Business Name'] || pr.Title || pr.name;
+      const address = loc.address || loc.Address || '';
+      return name ? { name, address, lat: lat || null, lng: lng || null, city: cityFromAddress(address) || fallbackCity, category: guessCat(name), website: null, why: pr.Comment || pr.comment || null } : null;
+    }).filter((p) => p && (p.lat || p.address));
+  }
+  function coordsFromUrl(u) {
+    const m = (u || '').match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || (u || '').match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+    return m ? { lat: +m[1], lng: +m[2] } : null;
+  }
+
+  function openImport(rerender) {
+    const ta = h('textarea', { class: 'input', rows: '8', placeholder: 'Paste Claude’s answer here (the ```json block, or the whole answer)' });
+    const file = h('input', { type: 'file', accept: '.json,.csv,.geojson,application/json,text/csv', multiple: true, class: 'map-file' });
+    const listCity = h('input', { class: 'input', value: mapState.city, placeholder: 'City of the Google list' });
+    const status = h('p', { class: 'hint', 'aria-live': 'polite' });
+    const btn = h('button', { class: 'btn block', type: 'button', text: 'Import' });
+    const body = h('div', { class: 'map-import' },
+      h('p', { class: 'hint', text: 'From Claude: copy the answer to “Research … in Claude” and paste it here.' }), ta,
+      h('div', { class: 'section-title', text: 'Google Maps lists' }),
+      h('p', { class: 'hint', html: 'In Google Takeout (takeout.google.com) choose only <b>Saved</b> and <b>Maps (your places)</b>. In the download you’ll find <b>Saved Places.json</b> (starred places) and one <b>.csv</b> per list. Pick them here – several at once is fine.' }),
+      file, h('label', { class: 'hint', text: 'City for the lists (when a place has no address):' }), listCity, status, btn);
+    const s = sheet('Import places', body);
+
+    const send = async (city, places, extra) => {
+      for (let i = 0; i < places.length; i += 300) await api('POST', '/places/import', Object.assign({ city, places: places.slice(i, i + 300) }, extra || {}));
+    };
+    const fillCoords = async (places, city) => {
+      let n = 0;
+      for (const p of places) {
+        if (p.lat != null && p.lng != null) continue;
+        n++; status.textContent = 'Looking up addresses… ' + n + ' (' + p.name + ')';
+        const g = (p.address && await geocode(p.address)) || await geocode([p.name, p.area || p.neighborhood, p.city || city].filter(Boolean).join(', '));
+        if (g) { p.lat = g.lat; p.lng = g.lng; }
+        if (!s.el.isConnected) throw new Error('Stopped');
+      }
+    };
+
+    btn.addEventListener('click', async () => {
+      if (isDemo()) return toast('Not in the demo');
+      btn.disabled = true;
+      let total = 0, extraSources = 0;
+      try {
+        if (ta.value.trim()) {
+          let data;
+          try { data = parseJsonLoose(ta.value); } catch (e) { throw new Error('That doesn’t look like Claude’s ```json block – copy the whole answer and try again.'); }
+          const city = String(data.city || mapState.city).trim();
+          const places = (Array.isArray(data.places) ? data.places : []).filter((p) => p && p.name);
+          await fillCoords(places, city);
+          status.textContent = 'Saving…';
+          const res = await api('POST', '/places/import', { city, source: data.source === 'instagram' ? 'instagram' : 'claude', places, sources: data.sources || [], sites: data.sites || [] });
+          total += res.places; extraSources += res.sources || 0;
+          mapState.city = city;
+        }
+        for (const f of file.files || []) {
+          const text = await f.text();
+          const listName = f.name.replace(/\.(csv|json|geojson)$/i, '');
+          let places = [];
+          if (/\.csv$/i.test(f.name)) {
+            places = parseCsv(text).map((r) => {
+              const name = r.title || r.name || r['titel'];
+              const c = coordsFromUrl(r.url);
+              return name ? { name, city: listCity.value.trim() || mapState.city, lat: c && c.lat, lng: c && c.lng, category: guessCat(name + ' ' + (r.note || '') + ' ' + (r.tags || '')), why: r.note || r.comment || null, list: listName } : null;
+            }).filter(Boolean);
+          } else {
+            const data = JSON.parse(text);
+            if (data.type === 'FeatureCollection') places = fromTakeout(data, listCity.value.trim() || mapState.city).map((p) => ({ ...p, list: listName === 'Saved Places' ? 'Starred' : listName }));
+            else if (Array.isArray(data.places)) { places = data.places; }
+          }
+          await fillCoords(places, listCity.value.trim() || mapState.city);
+          status.textContent = 'Saving ' + f.name + '…';
+          const byCity = new Map();
+          places.forEach((p) => { const c = p.city || listCity.value.trim() || mapState.city; if (!byCity.has(c)) byCity.set(c, []); byCity.get(c).push(p); });
+          for (const [c, ps] of byCity) await send(c, ps, { source: 'google', list: listName });
+          total += places.length;
+        }
+        if (!ta.value.trim() && !(file.files || []).length) throw new Error('Paste Claude’s answer or pick a file first.');
+        await loadPlaces(true);
+        s.close();
+        toast(total + (total === 1 ? ' place' : ' places') + ' imported' + (extraSources ? ' · ' + extraSources + ' new event sources' : ''));
+        go('#/map/' + encodeURIComponent(mapState.city)); rerender();
+      } catch (e) { status.textContent = ''; toast(e.message); btn.disabled = false; }
+    });
+  }
+
   function renderEvents(list, folder, rerender) {
     const prefs = (eventsData && eventsData.prefs) || { city: 'Wien', likes: '', sources: [], hashtags: [] };
     const today = todayStr();
     list.append(eventFinder(prefs, rerender));
+    if (!isDemo()) list.append(h('a', { class: 'loose places-link', href: '#/map/' + encodeURIComponent(finder.city || prefs.city || 'Wien') }, line('pin'),
+      h('span', { text: 'Map – all our places, by kind' }), line('chevron', 'go')));
 
     const finds = (eventsData && eventsData.finds) || [];
     const lastSearch = finds.find((f) => (f.kind === 'search' || f.kind === 'websearch') && f.date_to >= today);

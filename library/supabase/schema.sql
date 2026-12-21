@@ -156,3 +156,27 @@ create index if not exists event_finds_space_idx on public.event_finds(space);
 create index if not exists usage_log_space_idx   on public.usage_log(space, day);
 
 -- Starter topics are created by the server the first time each person opens their library.
+
+-- Places on the map: Instagram accounts with a fixed place, Google Maps lists and city research done in Claude.
+create table if not exists public.map_places (
+  id         uuid primary key default gen_random_uuid(),
+  space      text not null default 'main',
+  key        text not null,                          -- lower(name)|lower(city), one row per place
+  city       text not null,
+  name       text not null,
+  cat        text not null default 'other',          -- restaurant | streetfood | cafe | bakery | bar | wine | listening | club | live | culture | market | popup | other
+  area       text,
+  address    text,
+  lat        double precision,
+  lng        double precision,
+  instagram  text,
+  website    text,
+  source     text not null default 'claude',         -- instagram | google | claude
+  list       text,                                   -- Google Maps list or research name
+  note       text,
+  created_at timestamptz not null default now(),
+  unique (space, key)
+);
+create index if not exists map_places_space_city_idx on public.map_places(space, city);
+alter table public.map_places enable row level security;
+grant all on public.map_places to service_role;

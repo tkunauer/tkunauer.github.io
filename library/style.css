@@ -580,3 +580,39 @@ button.fp-ph { width: 100%; border: 0; padding: 0; cursor: pointer; font: inheri
 .fp-gap { height: 10px; }
 .fp-top { padding-bottom: 10px; }
 .fp-media + .fp-open { padding-top: 0; }
+
+/* ---------- Map ---------- */
+.map-top { padding: 12px; }
+.map-search { display: flex; gap: 8px; align-items: center; }
+.map-search .input { flex: 1; min-width: 0; margin: 0; }
+.map-search .btn { flex: none; }
+.map-locate { flex: none; border: 1px solid var(--line); border-radius: 12px; }
+.chips.map-cities, .chips.map-cats { flex-wrap: wrap; overflow: visible; margin-top: 10px; }
+.map-filters { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 10px; }
+.map-filters .chips.map-cats { margin-top: 0; }
+.chip .n { opacity: .6; font-variant-numeric: tabular-nums; }
+.pick.map-src { margin: 0; }
+.map-box { position: relative; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); }
+.map { height: min(62vh, 560px); min-height: 340px; width: 100%; z-index: 0; }
+.map-msg { padding: 60px 16px; text-align: center; color: var(--muted); }
+.map-info { margin: 8px 2px 14px; }
+.mk { background: none; border: 0; }
+.mk span { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; font-size: 16px; line-height: 1; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+.mpop { font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #1d1b19; }
+.mpop strong { font-size: 15px; display: block; }
+.mpop-meta, .mpop-addr, .mpop-foot { color: #6b655e; font-size: 13px; }
+.mpop p { margin: 6px 0; }
+.mpop-btns { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+.mpop-btns .btn { background: #2f6f5e; color: #fff; text-decoration: none; }
+.mpop-btns .btn.secondary { background: #f2eee8; color: #1d1b19; }
+.mpop-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.leaflet-popup-content-wrapper { border-radius: 14px; }
+.map-actions h3 { margin: 0 0 8px; }
+.map-act { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); padding: 12px 2px; color: var(--text); font: inherit; cursor: pointer; }
+.map-act:first-of-type { border-top: 0; }
+.map-act strong { display: block; }
+.map-act small { color: var(--muted); font-size: 13px; }
+.map-act-ico { font-size: 22px; line-height: 1.2; flex: none; }
+.map-import textarea { width: 100%; font: 13px/1.4 ui-monospace, Menlo, monospace; }
+.map-file { display: block; margin: 8px 0 12px; max-width: 100%; }
+.map-import .input { width: 100%; }
