@@ -1862,6 +1862,7 @@ const IG_TTL_MS = 3 * 3600 * 1000;
 const IG_FETCH_CAP = 20; // new accounts per request – Instagram allows about 200 calls an hour
 const IG_DAYS = 30;
 type IgPost = { u: string; code: string; permalink: string; at: number; img: string | null; video: string | null; poster?: string | null; reel: boolean; text: string;
+  slides?: { img: string | null; video: string | null; poster: string | null }[];
   cat?: string; sum?: string; when?: string | null; fit?: Record<string, boolean> };
 let igAcct: { id: string; token: string } | null = null;
 
@@ -1908,7 +1909,7 @@ async function igCheck() {
 const codeOf = (url: string) => (url.match(/\/(?:p|reel|tv)\/([^/?#]+)/) || [])[1] || "";
 async function discover(u: string): Promise<{ name: string; posts: IgPost[]; lastAt: string | null; sample: { at: string; text: string }[] }> {
   const a = await igAccount();
-  const fields = `business_discovery.username(${u}){name,media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,thumbnail_url,children.limit(1){media_type,media_url,thumbnail_url}}}`;
+  const fields = `business_discovery.username(${u}){name,media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,thumbnail_url,children.limit(10){media_type,media_url,thumbnail_url}}}`;
   const r = await graph(`/${a.id}?fields=${encodeURIComponent(fields)}`, a.token);
   // deno-lint-ignore no-explicit-any
   const media: any[] = r.business_discovery?.media?.data ?? [];
@@ -1922,6 +1923,11 @@ async function discover(u: string): Promise<{ name: string; posts: IgPost[]; las
       u, code: codeOf(m.permalink || ""), permalink: m.permalink || "", at: Date.parse(m.timestamp) || 0,
       img, video: isVid ? (m.media_url || null) : (first?.media_type === "VIDEO" && !img ? first.media_url : null),
       poster, reel: m.media_product_type === "REELS", text: String(m.caption || "").slice(0, 600),
+      // A carousel: every picture/video of it, so you can swipe through in the feed.
+      // deno-lint-ignore no-explicit-any
+      slides: (m.children?.data ?? []).length > 1 ? (m.children.data as any[]).map((c) => c.media_type === "VIDEO"
+        ? { img: null, video: c.media_url || null, poster: c.thumbnail_url || null }
+        : { img: c.media_url || null, video: null, poster: null }).filter((c) => c.img || c.video) : undefined,
     };
   }).filter((p) => p.permalink && p.at >= since);
   // The newest post's date (for "posted recently") and the last 12 captions, short, whatever their age (to judge what an account is about).
@@ -1948,11 +1954,12 @@ function igReason(e: unknown) {
 
 /** Fetches the accounts whose cached posts are older than 3 hours (at most IG_FETCH_CAP per call) and returns the cache. Free – only Instagram's rate limit. */
 async function refreshIg(users: string[]) {
-  const { data: rows, error } = await raw.from("ig_cache").select("username, at, posts, error, name, last_at").in("username", users);
+  const { data: rows, error } = await raw.from("ig_cache").select("username, at, posts, error, name, last_at, sample").in("username", users);
   if (error) throw error;
   // deno-lint-ignore no-explicit-any
   const cache = new Map<string, any>((rows ?? []).map((r: any) => [r.username, r]));
-  const fresh = (u: string) => { const c = cache.get(u); return c && Date.now() - Date.parse(c.at) < IG_TTL_MS; };
+  // Rows saved before carousels and captions were kept (no "sample" yet) count as stale, so they're fetched again once.
+  const fresh = (u: string) => { const c = cache.get(u); return c && (c.error || c.sample != null) && Date.now() - Date.parse(c.at) < IG_TTL_MS; };
   const todo = users.filter((u) => !fresh(u)).sort((x, y) => (Date.parse(cache.get(x)?.at ?? 0) || 0) - (Date.parse(cache.get(y)?.at ?? 0) || 0));
   const now = todo.slice(0, IG_FETCH_CAP);
   let stop = "";

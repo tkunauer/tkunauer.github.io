@@ -2410,13 +2410,37 @@
     const name = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
     return diff === 0 ? 'Today · ' + name : diff === 1 ? 'Tomorrow · ' + name : name;
   }
+  // A carousel post: swipe (or use the arrows) through all its pictures and videos.
+  function carousel(slides, open, stop) {
+    const track = h('div', { class: 'fp-track' }, slides.map((sl) => h('div', { class: 'fp-slide' },
+      sl.video ? h('video', { src: sl.video, poster: sl.poster || undefined, controls: true, playsinline: true, preload: 'none', referrerpolicy: 'no-referrer', onclick: stop })
+        : h('a', { href: open, target: '_blank', rel: 'noopener', draggable: 'false' }, h('img', { src: sl.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', draggable: 'false' })))));
+    const count = h('span', { class: 'fp-count', text: '1/' + slides.length });
+    const dots = h('div', { class: 'fp-dots' }, slides.map((_, i) => h('span', { class: i ? '' : 'on' })));
+    const at = () => Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+    const goTo = (i) => track.scrollTo({ left: Math.max(0, Math.min(slides.length - 1, i)) * track.clientWidth, behavior: 'smooth' });
+    const prev = h('button', { type: 'button', class: 'fp-nav prev', 'aria-label': 'Previous picture', text: '‹', onclick: (e) => { e.preventDefault(); goTo(at() - 1); } });
+    const next = h('button', { type: 'button', class: 'fp-nav next', 'aria-label': 'Next picture', text: '›', onclick: (e) => { e.preventDefault(); goTo(at() + 1); } });
+    const sync = () => {
+      const i = at();
+      count.textContent = (i + 1) + '/' + slides.length;
+      [...dots.children].forEach((d, k) => d.classList.toggle('on', k === i));
+      prev.hidden = i === 0; next.hidden = i === slides.length - 1;
+      track.querySelectorAll('video').forEach((v, k) => { if (!v.paused && track.children[i] !== v.parentNode) v.pause(); });
+    };
+    let t; track.addEventListener('scroll', () => { clearTimeout(t); t = setTimeout(sync, 60); }, { passive: true });
+    prev.hidden = true;
+    return h('div', { class: 'fp-media fp-car' }, track, count, prev, next, dots);
+  }
+
   function feedPostCard(x, topic, onRemove, offTopic) {
     const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h ago' : Math.round(hh / 24) + (Math.round(hh / 24) === 1 ? ' day ago' : ' days ago'); };
     let hue = 0; for (const ch of x.u) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
     const open = igHref(x.permalink);
     // Videos and reels play right here; a reel without a file (music rights) plays in Instagram's own embed.
     const stop = (e) => e.stopPropagation();
-    const media = x.img
+    const media = (x.slides && x.slides.length > 1) ? carousel(x.slides, open, stop)
+      : x.img
       ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
       : x.video
         ? h('span', { class: 'fp-media fp-vid' }, h('video', { src: x.video, poster: x.poster || undefined, controls: true, playsinline: true, preload: x.poster ? 'none' : 'metadata', referrerpolicy: 'no-referrer', onclick: stop }))
