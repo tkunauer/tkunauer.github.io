@@ -1869,6 +1869,7 @@ const IG_TTL_MS = 3 * 3600 * 1000;
 const IG_FETCH_CAP = 20; // new accounts per request – Instagram allows about 200 calls an hour
 const IG_DAYS = 30;
 type IgPost = { u: string; code: string; permalink: string; at: number; img: string | null; video: string | null; poster?: string | null; reel: boolean; text: string;
+  pic?: string | null; name?: string; likes?: number | null; comments?: number | null;
   slides?: { img: string | null; video: string | null; poster: string | null }[];
   cat?: string; sum?: string; when?: string | null; fit?: Record<string, boolean> };
 let igAcct: { id: string; token: string } | null = null;
@@ -1916,11 +1917,15 @@ async function igCheck() {
 const codeOf = (url: string) => (url.match(/\/(?:p|reel|tv)\/([^/?#]+)/) || [])[1] || "";
 async function discover(u: string): Promise<{ name: string; posts: IgPost[]; lastAt: string | null; sample: { at: string; text: string }[] }> {
   const a = await igAccount();
-  const fields = `business_discovery.username(${u}){name,media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,thumbnail_url,children.limit(10){media_type,media_url,thumbnail_url}}}`;
+  const fields = `business_discovery.username(${u}){name,profile_picture_url,media.limit(12){caption,timestamp,permalink,media_type,media_product_type,media_url,thumbnail_url,like_count,comments_count,children.limit(10){media_type,media_url,thumbnail_url}}}`;
   const r = await graph(`/${a.id}?fields=${encodeURIComponent(fields)}`, a.token);
   // deno-lint-ignore no-explicit-any
   const media: any[] = r.business_discovery?.media?.data ?? [];
   const since = Date.now() - IG_DAYS * 86400000;
+  const pic = String(r.business_discovery?.profile_picture_url || "") || null;
+  const name = String(r.business_discovery?.name ?? "").slice(0, 120);
+  // Likes can be hidden by the account – then Instagram leaves like_count out.
+  const num = (v: unknown) => typeof v === "number" && v >= 0 ? v : null;
   const posts = media.map((m) => {
     const first = m.children?.data?.[0];
     const isVid = m.media_type === "VIDEO";
@@ -1930,6 +1935,7 @@ async function discover(u: string): Promise<{ name: string; posts: IgPost[]; las
       u, code: codeOf(m.permalink || ""), permalink: m.permalink || "", at: Date.parse(m.timestamp) || 0,
       img, video: isVid ? (m.media_url || null) : (first?.media_type === "VIDEO" && !img ? first.media_url : null),
       poster, reel: m.media_product_type === "REELS", text: String(m.caption || "").slice(0, 600),
+      pic, name, likes: num(m.like_count), comments: num(m.comments_count),
       // A carousel: every picture/video of it, so you can swipe through in the feed.
       // deno-lint-ignore no-explicit-any
       slides: (m.children?.data ?? []).length > 1 ? (m.children.data as any[]).map((c) => c.media_type === "VIDEO"
@@ -1941,7 +1947,7 @@ async function discover(u: string): Promise<{ name: string; posts: IgPost[]; las
   const stamps = media.map((m) => Date.parse(m.timestamp) || 0).filter(Boolean);
   const lastAt = stamps.length ? new Date(Math.max(...stamps)).toISOString() : null;
   const sample = media.map((m) => ({ at: String(m.timestamp || "").slice(0, 10), text: String(m.caption || "").replace(/\s+/g, " ").slice(0, 220) }));
-  return { name: String(r.business_discovery?.name ?? "").slice(0, 120), posts, lastAt, sample };
+  return { name, posts, lastAt, sample };
 }
 
 /** Does the key itself still work? (a plain request for our own account) */
@@ -1966,7 +1972,9 @@ async function refreshIg(users: string[]) {
   // deno-lint-ignore no-explicit-any
   const cache = new Map<string, any>((rows ?? []).map((r: any) => [r.username, r]));
   // Rows saved before carousels and captions were kept (no "sample" yet) count as stale, so they're fetched again once.
-  const fresh = (u: string) => { const c = cache.get(u); return c && (c.error || c.sample != null) && Date.now() - Date.parse(c.at) < IG_TTL_MS; };
+  // Likewise rows saved before likes and profile pictures were kept.
+  const current = (c: { sample?: unknown; posts?: IgPost[] }) => c.sample != null && (!(c.posts ?? []).length || "pic" in (c.posts ?? [])[0]);
+  const fresh = (u: string) => { const c = cache.get(u); return c && (c.error || current(c)) && Date.now() - Date.parse(c.at) < IG_TTL_MS; };
   const todo = users.filter((u) => !fresh(u)).sort((x, y) => (Date.parse(cache.get(x)?.at ?? 0) || 0) - (Date.parse(cache.get(y)?.at ?? 0) || 0));
   const now = todo.slice(0, IG_FETCH_CAP);
   let stop = "";

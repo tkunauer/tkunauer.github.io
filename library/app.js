@@ -2436,9 +2436,9 @@
     return diff === 0 ? 'Today · ' + name : diff === 1 ? 'Tomorrow · ' + name : name;
   }
   // A carousel post: swipe (or use the arrows) through all its pictures and videos.
-  function carousel(slides, open, stop) {
+  function carousel(slides, open) {
     const track = h('div', { class: 'fp-track' }, slides.map((sl) => h('div', { class: 'fp-slide' },
-      sl.video ? h('video', { src: sl.video, poster: sl.poster || undefined, controls: true, playsinline: true, preload: 'none', referrerpolicy: 'no-referrer', onclick: stop })
+      sl.video ? autoVideo(sl.video, sl.poster, 'fp-svid', (box) => box.replaceWith(h('a', { class: 'fp-svid-off', href: open, target: '_blank', rel: 'noopener', text: '▶ Watch on Instagram' })))
         : h('a', { href: open, target: '_blank', rel: 'noopener', draggable: 'false' }, h('img', { src: sl.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', draggable: 'false' })))));
     const count = h('span', { class: 'fp-count', text: '1/' + slides.length });
     const dots = h('div', { class: 'fp-dots' }, slides.map((_, i) => h('span', { class: i ? '' : 'on' })));
@@ -2451,47 +2451,163 @@
       count.textContent = (i + 1) + '/' + slides.length;
       [...dots.children].forEach((d, k) => d.classList.toggle('on', k === i));
       prev.hidden = i === 0; next.hidden = i === slides.length - 1;
-      track.querySelectorAll('video').forEach((v, k) => { if (!v.paused && track.children[i] !== v.parentNode) v.pause(); });
+      track.querySelectorAll('video').forEach((v, k) => { if (!v.paused && !track.children[i].contains(v)) v.pause(); });
     };
     let t; track.addEventListener('scroll', () => { clearTimeout(t); t = setTimeout(sync, 60); }, { passive: true });
     prev.hidden = true;
     return h('div', { class: 'fp-media fp-car' }, track, count, prev, next, dots);
   }
 
-  function feedPostCard(x, topic, onRemove, offTopic) {
+  // Videos in the feed play muted while they're on screen and pause when you scroll on – tap for sound.
+  let feedSound = false, reelsOpen = false;
+  const autoVids = new Set();
+  const playV = (v, loud) => { v.muted = !loud; const p = v.play(); if (p) p.catch(() => { if (!v.muted) { v.muted = true; v.play().catch(() => {}); } }); };
+  const autoIO = 'IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
+    const v = e.target;
+    if (!v.isConnected) { autoIO.unobserve(v); autoVids.delete(v); v.pause(); return; }
+    if (e.isIntersecting && e.intersectionRatio >= 0.6 && !reelsOpen) playV(v, feedSound); else if (!v.paused) v.pause();
+  }), { threshold: [0, 0.6] }) : null;
+  // Leaving the page: stop what's still playing.
+  window.addEventListener('hashchange', () => setTimeout(() => autoVids.forEach((v) => { if (!v.isConnected) { v.pause(); autoIO && autoIO.unobserve(v); autoVids.delete(v); } }), 0));
+  function autoVideo(src, poster, cls, onFail) {
+    const v = h('video', { class: 'fp-auto', src, poster: poster || undefined, muted: true, loop: true, playsinline: true, 'webkit-playsinline': true, preload: 'metadata', referrerpolicy: 'no-referrer' });
+    v.muted = true; v.defaultMuted = true;
+    const snd = h('span', { class: 'fp-snd', 'aria-hidden': 'true' });
+    const sync = () => { snd.innerHTML = v.muted ? SND_OFF : SND_ON; };
+    sync();
+    v.addEventListener('volumechange', sync);
+    const box = h('span', { class: cls, role: 'button', tabindex: '0', 'aria-label': 'Sound on or off' }, v, snd);
+    box.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      feedSound = v.muted;
+      autoVids.forEach((o) => { if (o !== v) o.muted = true; });
+      playV(v, feedSound);
+    });
+    v.addEventListener('error', () => { autoIO && autoIO.unobserve(v); autoVids.delete(v); if (onFail) onFail(box); }, { once: true });
+    autoVids.add(v);
+    if (autoIO) autoIO.observe(v); else v.controls = true;
+    return box;
+  }
+  const SND_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>';
+  const SND_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>';
+  const IC_HEART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-9.3-9.4C1.5 7.8 3.6 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.4 0 5.5 3.3 4.3 6.6-1.8 4.8-9.3 9.4-9.3 9.4z"/></svg>';
+  const IC_COMMENT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 0 1-12.6 7.4L3.5 20.5l1.1-4.2A8.5 8.5 0 1 1 20.5 12z"/></svg>';
+  const IC_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21.5 3L10 13.5M21.5 3l-7 18-4.5-7.5L2.5 9z"/></svg>';
+  const IC_REELS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M3 8.5h18M8 3l3 5.5M14 3l3 5.5"/><path d="M10 12v5l4.5-2.5z" fill="currentColor"/></svg>';
+  const fmtN = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'K' : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K' : String(n);
+  const sharePost = async (x) => {
+    try { if (navigator.share) { await navigator.share({ url: x.permalink, title: '@' + x.u }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(x.permalink); toast('Link copied'); } catch (_) { prompt('Link to the post', x.permalink); }
+  };
+  const hueOf = (u) => { let hue = 0; for (const ch of u) hue = (hue * 31 + ch.charCodeAt(0)) % 360; return hue; };
+  // The round profile picture (a coloured letter when there is none or it doesn't load).
+  function avatar(x, cls) {
+    const letter = () => h('span', { class: cls, style: '--h:' + hueOf(x.u), text: (x.u.replace(/[^a-z0-9]/gi, '')[0] || '@').toUpperCase() });
+    if (!x.pic) return letter();
+    const img = h('img', { class: cls + ' pic', src: x.pic, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    img.addEventListener('error', () => img.replaceWith(letter()), { once: true });
+    return img;
+  }
+  // Instagram's own player, for reels it doesn't hand out as a file (music rights) or whose link has run out.
+  function embedPh(x, open) {
+    if (!x.code) return h('a', { class: 'fp-media fp-ph', style: '--h:' + hueOf(x.u), href: open, target: '_blank', rel: 'noopener' },
+      h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: 'Watch on Instagram' }));
+    return h('button', { type: 'button', class: 'fp-media fp-ph', style: '--h:' + hueOf(x.u), onclick: (e) => {
+      const f = h('iframe', { class: 'fp-embed', src: 'https://www.instagram.com/' + (x.reel ? 'reel' : 'p') + '/' + x.code + '/embed/', loading: 'lazy', allow: 'autoplay; encrypted-media; fullscreen', allowfullscreen: true, title: 'Post by @' + x.u });
+      e.currentTarget.replaceWith(h('span', { class: 'fp-media fp-embed-wrap' }, f));
+    } }, h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: x.reel ? 'Play reel here' : 'Show post here' }));
+  }
+
+  // Reels: every video of the feed full screen, one under the other – swipe up for the next.
+  function openReels(items, start) {
+    if (!items.length) return;
+    reelsOpen = true;
+    autoVids.forEach((v) => v.pause());
+    const was = document.body.style.overflow; document.body.style.overflow = 'hidden';
+    const track = h('div', { class: 'rl-track' });
+    let io = null;
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const close = () => {
+      if (!ov.isConnected) return;
+      reelsOpen = false;
+      window.removeEventListener('hashchange', close);
+      if (io) io.disconnect();
+      track.querySelectorAll('video').forEach((v) => { v.pause(); v.removeAttribute('src'); v.load(); });
+      ov.remove(); document.body.style.overflow = was; document.removeEventListener('keydown', onKey);
+    };
+    const ov = h('div', { class: 'rl-ov', role: 'dialog', 'aria-label': 'Reels' }, track,
+      h('button', { type: 'button', class: 'rl-close', 'aria-label': 'Close reels', text: '✕', onclick: close }));
+    items.forEach((x) => {
+      const open = igHref(x.permalink);
+      const v = h('video', { src: x.video, poster: x.poster || undefined, muted: true, loop: true, playsinline: true, 'webkit-playsinline': true, preload: 'none', referrerpolicy: 'no-referrer' });
+      v.muted = true;
+      const snd = h('span', { class: 'rl-snd', 'aria-hidden': 'true', html: feedSound ? SND_ON : SND_OFF });
+      v.addEventListener('volumechange', () => { snd.innerHTML = v.muted ? SND_OFF : SND_ON; });
+      const text = (x.text || '').trim();
+      const cap = text ? h('p', { class: 'rl-cap', text, onclick: (e) => { e.stopPropagation(); cap.classList.toggle('open'); } }) : null;
+      const act = (icon, n, label, attrs) => h(attrs.href ? 'a' : 'button', { class: 'rl-act', 'aria-label': label, ...(attrs.href ? { target: '_blank', rel: 'noopener' } : { type: 'button' }), ...attrs },
+        h('span', { class: 'rl-ic', html: icon }), n != null ? h('small', { text: fmtN(n) }) : null);
+      const slide = h('section', { class: 'rl-slide' }, v, snd,
+        h('div', { class: 'rl-side' },
+          act(IC_HEART, x.likes, 'Like on Instagram', { href: open }),
+          act(IC_COMMENT, x.comments, 'Comments on Instagram', { href: open }),
+          act(IC_SEND, null, 'Share', { onclick: (e) => { e.stopPropagation(); sharePost(x); } })),
+        h('div', { class: 'rl-info' },
+          h('a', { class: 'rl-who', href: igProfile(x.u), target: '_blank', rel: 'noopener' }, avatar(x, 'rl-ava'), h('strong', { text: x.u })),
+          cap,
+          h('a', { class: 'rl-ig', href: open, target: '_blank', rel: 'noopener', text: 'Open in Instagram ↗' })));
+      slide.addEventListener('click', () => { feedSound = v.muted; playV(v, feedSound); });
+      v.addEventListener('error', () => { slide.classList.add('broken'); }, { once: true });
+      track.append(slide);
+    });
+    document.body.append(ov);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('hashchange', close);
+    track.scrollTop = start * track.clientHeight;
+    io = 'IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
+      const v = e.target;
+      if (e.isIntersecting && e.intersectionRatio >= 0.6) { v.preload = 'auto'; playV(v, feedSound); } else { v.pause(); }
+    }), { root: track, threshold: [0, 0.6] }) : null;
+    track.querySelectorAll('video').forEach((v) => io ? io.observe(v) : (v.controls = true));
+  }
+
+  function feedPostCard(x, topic, onRemove, offTopic, onReels) {
     const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h ago' : Math.round(hh / 24) + (Math.round(hh / 24) === 1 ? ' day ago' : ' days ago'); };
-    let hue = 0; for (const ch of x.u) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
     const open = igHref(x.permalink);
-    // Videos and reels play right here; a reel without a file (music rights) plays in Instagram's own embed.
-    const stop = (e) => e.stopPropagation();
-    const media = (x.slides && x.slides.length > 1) ? carousel(x.slides, open, stop)
+    // Videos and reels play right here (muted until you tap); a reel without a file plays in Instagram's own embed.
+    const fail = (box) => box.replaceWith(embedPh(x, open));
+    const media = (x.slides && x.slides.length > 1) ? carousel(x.slides, open)
       : x.img
       ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
       : x.video
-        ? h('span', { class: 'fp-media fp-vid' }, h('video', { src: x.video, poster: x.poster || undefined, controls: true, playsinline: true, preload: x.poster ? 'none' : 'metadata', referrerpolicy: 'no-referrer', onclick: stop }))
-        : x.code
-          ? h('button', { type: 'button', class: 'fp-media fp-ph', style: '--h:' + hue, onclick: (e) => {
-              const box = e.currentTarget, f = h('iframe', { class: 'fp-embed', src: 'https://www.instagram.com/' + (x.reel ? 'reel' : 'p') + '/' + x.code + '/embed/', loading: 'lazy', allow: 'autoplay; encrypted-media; fullscreen', allowfullscreen: true, title: 'Post by @' + x.u });
-              const wrap = h('span', { class: 'fp-media fp-embed-wrap' }, f); box.replaceWith(wrap);
-            } }, h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: x.reel ? 'Play reel here' : 'Show post here' }))
-          : h('a', { class: 'fp-media fp-ph', style: '--h:' + hue, href: open, target: '_blank', rel: 'noopener' },
-            h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: 'Open on Instagram' }));
+        ? autoVideo(x.video, x.poster, 'fp-media fp-vid', fail)
+        : embedPh(x, open);
     const text = (x.text || '').trim();
-    const cap = text ? h('p', { class: 'fp-text', text }) : null;
+    const cap = text ? h('p', { class: 'fp-text' }, h('a', { class: 'fp-cap-u', href: igProfile(x.u), target: '_blank', rel: 'noopener', text: x.u }), ' ', text) : null;
     const more = text.length > 220 ? h('button', { type: 'button', class: 'fp-more', text: 'more', onclick: (e) => { e.preventDefault(); e.stopPropagation(); cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
     const whenTxt = x.when && x.when >= todayISO() ? new Date(x.when + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
+    const act = (icon, n, label, attrs) => h(attrs.href ? 'a' : 'button', { class: 'fp-act', 'aria-label': label, title: label, ...(attrs.href ? { target: '_blank', rel: 'noopener' } : { type: 'button' }), ...attrs },
+      h('span', { class: 'fp-ic', html: icon }), n != null ? h('span', { text: fmtN(n) }) : null);
+    // Liking and commenting only work in Instagram itself – these open the post there.
+    const bar = h('div', { class: 'fp-bar' },
+      act(IC_HEART, x.likes, 'Like on Instagram', { href: open }),
+      act(IC_COMMENT, x.comments, x.comments ? 'Read the comments on Instagram' : 'Comment on Instagram', { href: open }),
+      act(IC_SEND, null, 'Share', { onclick: () => sharePost(x) }),
+      (x.video && onReels) ? act(IC_REELS, null, 'Watch as reels', { onclick: onReels }) : null,
+      h('a', { class: 'fp-ig', href: open, target: '_blank', rel: 'noopener', text: 'Open ↗' }));
     return h('article', { class: 'fp-card' + (offTopic ? ' off' : '') },
       h('header', { class: 'fp-head' },
-        h('span', { class: 'fp-ava', style: '--h:' + hue, text: (x.u.replace(/[^a-z0-9]/gi, '')[0] || '@').toUpperCase() }),
-        h('span', { class: 'fp-who' }, h('strong', { text: x.u }), h('small', { text: (x.reel ? 'Reel · ' : x.video ? 'Video · ' : '') + ago(x.at) })),
+        h('a', { class: 'fp-prof', href: igProfile(x.u), target: '_blank', rel: 'noopener', title: 'Open @' + x.u + ' on Instagram' },
+          avatar(x, 'fp-ava'),
+          h('span', { class: 'fp-who' }, h('strong', { text: x.u }), h('small', { text: (x.reel ? 'Reel · ' : x.video ? 'Video · ' : '') + ago(x.at) }))),
         whenTxt ? h('span', { class: 'fp-when', text: '📅 ' + whenTxt }) : null,
         h('button', { type: 'button', class: 'fp-x', title: 'Remove @' + x.u + ' from ' + topic, 'aria-label': 'Remove @' + x.u + ' from ' + topic, onclick: onRemove }, '✕')),
-      // Tapping the post opens it on Instagram – except a video, which plays here.
       (x.sum || offTopic) ? h('a', { class: 'fp-open fp-top', href: open, target: '_blank', rel: 'noopener' },
         x.sum ? h('p', { class: 'fp-sum', text: x.sum }) : null,
         offTopic ? h('p', { class: 'fp-off', text: 'Doesn’t fit ' + topic }) : null) : null,
       media,
-      text ? h('a', { class: 'fp-open', href: open, target: '_blank', rel: 'noopener' }, h('div', { class: 'fp-body' }, cap, more)) : h('div', { class: 'fp-gap' }));
+      bar,
+      text ? h('div', { class: 'fp-body' }, cap, more) : h('div', { class: 'fp-gap' }));
   }
 
   // Read a feed right here: the server fetches the newest posts through Instagram's official API.
@@ -2560,13 +2676,18 @@
         h('button', { type: 'button', class: 'chip' + (kind === 'all' ? ' on' : ''), text: 'All · ' + shown.length, onclick: () => { kind = 'all'; draw(); } }),
         ...counts.map(([q, n]) => h('button', { type: 'button', class: 'chip' + (kind === q.id ? ' on' : ''), text: q.label + ' · ' + n, onclick: () => { kind = q.id; draw(); } })));
       posts.textContent = '';
+      // Every video of this view, newest first, for the full-screen reels.
+      const vids = ps.filter((x) => x.video && !(x.slides && x.slides.length > 1));
+      if (vids.length) chipsBox.prepend(h('button', { type: 'button', class: 'chip reels-chip', onclick: () => openReels(vids, 0) },
+        h('span', { class: 'fp-ic', html: IC_REELS }), 'Reels · ' + vids.length));
       let lastDay = '';
       ps.forEach((x) => {
         if (kind === 'dates' && x.when !== lastDay) { lastDay = x.when; posts.append(h('div', { class: 'feed-day', text: dayLabel(x.when) })); }
+        const vi = vids.indexOf(x);
         posts.append(feedPostCard(x, topic, async () => {
           if (!confirm('Remove @' + x.u + ' from ' + topic + (city ? ' · ' + city : '') + '?')) return;
           try { await editUser(x.u, false); } catch (err) { toast(err.message); }
-        }, !fits(x)));
+        }, !fits(x), vi >= 0 ? () => openReels(vids, vi) : null));
       });
       status.textContent = (kind === 'dates' ? 'By date' : 'Newest first') + ' · last 21 days' + (res.sorted === false ? '' : ' · only posts that fit ' + topic)
         + (res.pending ? ' · ' + res.pending + ' accounts still loading' : '') + (res.slowed ? ' · Instagram asked to slow down, more later' : '');
