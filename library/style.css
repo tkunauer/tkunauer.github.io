@@ -616,3 +616,4 @@ button.fp-ph { width: 100%; border: 0; padding: 0; cursor: pointer; font: inheri
 .map-import textarea { width: 100%; font: 13px/1.4 ui-monospace, Menlo, monospace; }
 .map-file { display: block; margin: 8px 0 12px; max-width: 100%; }
 .map-import .input { width: 100%; }
+.map-dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }

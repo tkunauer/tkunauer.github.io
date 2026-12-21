@@ -982,14 +982,9 @@
       const dark = matchMedia('(prefers-color-scheme: dark)').matches;
       const map = L.map(el, { zoomControl: true, attributionControl: true });
       liveMap = map;
-      // CARTO tiles; if they don't come through, fall back to the plain OpenStreetMap tiles.
-      const osm = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
-      const carto = L.tileLayer(dark ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png' : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-        maxZoom: 19, subdomains: 'abcd', attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © <a href="https://carto.com/attributions">CARTO</a>' });
-      let tileErrors = 0, tileOk = false;
-      carto.on('tileload', () => { tileOk = true; });
-      carto.on('tileerror', () => { if (!tileOk && ++tileErrors === 4) { map.removeLayer(carto); osm().addTo(map); } });
-      carto.addTo(map);
+      // OpenStreetMap's own tiles: free, no key (CARTO now wants one). Dark mode dims them with a CSS filter.
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+      if (dark) el.classList.add('map-dark');
       placed.forEach((p) => {
         const [, , emo, color] = catOf(p.cat);
         L.marker([p.lat, p.lng], { title: p.name, icon: L.divIcon({ className: 'mk', html: '<span style="background:' + color + '">' + emo + '</span>', iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -14] }) })
