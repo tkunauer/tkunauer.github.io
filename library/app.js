@@ -397,7 +397,7 @@
     function renderList() {
       list.textContent = '';
       if (isPlaces) return renderPlaces(list, r.id);
-      if (isMap) return renderMap(list, r.id);
+      if (isMap) { try { return renderMap(list, r.id); } catch (e) { console.error(e); list.append(h('div', { class: 'empty' }, h('strong', { text: 'The map couldn’t start' }), String(e && e.message || e))); return; } }
       if (isFeeds) return r.id ? renderFeedRead(list, r.id) : renderFeeds(list);
       if (query.trim()) return renderSearch(list, query.trim(), isEvents ? null : top, renderList);
       if (isInbox) return renderUnsorted(list, renderList);
@@ -982,8 +982,14 @@
       const dark = matchMedia('(prefers-color-scheme: dark)').matches;
       const map = L.map(el, { zoomControl: true, attributionControl: true });
       liveMap = map;
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/' + (dark ? 'dark_all' : 'voyager') + '/{z}/{x}/{y}{r}.png', {
-        maxZoom: 19, subdomains: 'abcd', attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © <a href="https://carto.com/attributions">CARTO</a>' }).addTo(map);
+      // CARTO tiles; if they don't come through, fall back to the plain OpenStreetMap tiles.
+      const osm = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
+      const carto = L.tileLayer(dark ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png' : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+        maxZoom: 19, subdomains: 'abcd', attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © <a href="https://carto.com/attributions">CARTO</a>' });
+      let tileErrors = 0, tileOk = false;
+      carto.on('tileload', () => { tileOk = true; });
+      carto.on('tileerror', () => { if (!tileOk && ++tileErrors === 4) { map.removeLayer(carto); osm().addTo(map); } });
+      carto.addTo(map);
       placed.forEach((p) => {
         const [, , emo, color] = catOf(p.cat);
         L.marker([p.lat, p.lng], { title: p.name, icon: L.divIcon({ className: 'mk', html: '<span style="background:' + color + '">' + emo + '</span>', iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -14] }) })
@@ -1016,7 +1022,7 @@
         toast(fixed.length + ' found'); rerender();
       } }));
       setTimeout(() => map.invalidateSize(), 50);
-    }).catch((e) => { box.textContent = ''; box.append(h('div', { class: 'map-msg', text: e.message })); });
+    }).catch((e) => { console.error(e); box.textContent = ''; box.append(h('div', { class: 'map-msg', text: 'The map couldn’t start: ' + (e && e.message || e) })); });
   }
 
   function placePopup(p, rerender) {
