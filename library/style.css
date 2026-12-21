@@ -640,3 +640,8 @@ button.fp-ph { width: 100%; border: 0; padding: 0; cursor: pointer; font: inheri
 .feed-edit-all > summary::-webkit-details-marker { display: none; }
 .feed-edit-all > summary::after { content: '›'; font-size: 18px; transform: rotate(90deg); transition: transform .15s; }
 .feed-edit-all[open] > summary::after { transform: rotate(-90deg); }
+.feeds-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 8px; }
+.feeds-head .hint { margin: 0; }
+.feed-tiles.arranging .feed-tile { touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; border-style: dashed; }
+.feed-tiles.arranging .feed-tile.dragging { cursor: grabbing; border-style: solid; border-color: var(--accent); box-shadow: 0 6px 18px rgba(0,0,0,.15); transform: scale(1.03); background: var(--accent-soft); }
+.feed-grip { margin-left: auto; color: var(--muted); font-size: 20px; line-height: 1; }

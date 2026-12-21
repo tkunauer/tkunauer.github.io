@@ -219,6 +219,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
     if (req.method === "POST" && path === "/events/save") return json(await saveEvent(body), 201);
     if (req.method === "PATCH" && path === "/events/prefs") return json(await setEventPrefs(body));
     if (req.method === "PATCH" && path === "/feeds") return json(await setFeed(body));
+    if (req.method === "PUT" && path === "/feeds/order") return json(await orderFeeds(body));
     if (req.method === "POST" && path === "/feed") return json(await readFeed(body));
     if (req.method === "POST" && path === "/pulse") return json(await pulse(body));
     if (req.method === "GET" && path === "/crews") return json(await listCrews());
@@ -1250,8 +1251,28 @@ async function setFeed(b: Item) {
     return feedsOut((await tasteRow()).prefs);
   }
   const row = await tasteRow();
-  const feeds = (row.prefs.feeds ?? []).filter((f) => !(f.topic.toLowerCase() === topic.toLowerCase() && cityKey(f.city) === cityKey(city)));
-  if (users.length) feeds.push({ topic, city, users });
+  // Edit in place, so the order you arranged stays; a new feed goes to the end.
+  const same = (f: Feed) => f.topic.toLowerCase() === topic.toLowerCase() && cityKey(f.city) === cityKey(city);
+  const old = row.prefs.feeds ?? [];
+  const feeds = old.some(same)
+    ? old.flatMap((f) => (same(f) ? (users.length ? [{ topic, city, users }] : []) : [f]))
+    : users.length ? [...old, { topic, city, users }] : old;
+  const { error } = await db.from("taste").upsert({
+    id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
+    prefs: { ...row.prefs, feeds }, imported_at: row.imported_at, updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+  return feedsOut({ ...row.prefs, feeds });
+}
+
+/** Your order of the feed tiles: { order: ["topic@city", …] }. Feeds not named keep their place at the end. */
+async function orderFeeds(b: Item) {
+  const keys = strs(b.order, 100).map((k) => k.toLowerCase());
+  const row = await tasteRow();
+  const old = row.prefs.feeds ?? [];
+  const keyOf = (f: Feed) => (f.topic + "@" + (f.city ?? "")).toLowerCase();
+  const pos = (f: Feed) => { const i = keys.indexOf(keyOf(f)); return i < 0 ? keys.length + old.indexOf(f) : i; };
+  const feeds = [...old].sort((x, y) => pos(x) - pos(y));
   const { error } = await db.from("taste").upsert({
     id: currentSpace(), creators: row.creators, topics: row.topics, searches: row.searches,
     prefs: { ...row.prefs, feeds }, imported_at: row.imported_at, updated_at: new Date().toISOString(),

@@ -2343,6 +2343,27 @@
       + '&igf-users=' + encodeURIComponent((f.users || []).slice(0, 120).join(',')), true);
   }
   function feedTopicIcon(t) { const m = ICON_GUESS.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; }
+  let feedArrange = false;
+  // Drag to reorder (mouse and touch). The dragged item swaps places with the one under the pointer; drop saves.
+  function makeSortable(box, sel, onDrop) {
+    let drag = null, moved = false;
+    box.addEventListener('pointerdown', (e) => {
+      const t = e.target.closest(sel); if (!t || t.parentNode !== box) return;
+      drag = t; moved = false; t.classList.add('dragging'); t.setPointerCapture(e.pointerId); e.preventDefault();
+    });
+    box.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      if (e.clientY < 70) window.scrollBy(0, -14); else if (e.clientY > innerHeight - 70) window.scrollBy(0, 14);
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      const over = hit && hit.closest(sel);
+      if (!over || over === drag || over.parentNode !== box) return;
+      const kids = [...box.children];
+      box.insertBefore(drag, kids.indexOf(over) > kids.indexOf(drag) ? over.nextSibling : over);
+      moved = true;
+    });
+    const end = () => { if (!drag) return; drag.classList.remove('dragging'); drag = null; if (moved) onDrop(); };
+    box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
+  }
   function renderFeeds(list) {
     const feeds = (taste && taste.feeds) || [];
     if (taste && !Array.isArray(taste.feeds)) {
@@ -2351,17 +2372,29 @@
       return;
     }
     if (!feeds.length) list.append(h('div', { class: 'empty' }, h('strong', { text: 'No feeds yet' }), 'Add one below – e.g. Food · Wien with the accounts of your favourite places.'));
+    // Tiles in your own order (drag them in "Arrange"); grouped by city only if a feed has one.
     const groups = new Map();
-    const home = String((eventsData && eventsData.prefs && eventsData.prefs.city) || 'Wien').toLowerCase();
-    const rank = (f) => (!f.city ? 1 : String(f.city).toLowerCase() === home ? 0 : 2);
-    [...feeds].sort((a, b) => rank(a) - rank(b) || String(a.city || '').localeCompare(String(b.city || '')) || a.topic.localeCompare(b.topic))
-      .forEach((f) => { const k = f.city || 'Everywhere'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(f); });
+    feeds.forEach((f) => { const k = f.city || 'Everywhere'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(f); });
+    if (feeds.length > 1) list.append(h('div', { class: 'feeds-head' },
+      feedArrange ? h('span', { class: 'hint', text: 'Drag the tiles into the order you like.' }) : h('span'),
+      h('button', { type: 'button', class: 'link-btn', text: feedArrange ? 'Done' : 'Arrange', onclick: () => { feedArrange = !feedArrange; render(); } })));
+    const keyOf = (f) => f.topic + '@' + (f.city || '');
     groups.forEach((fs, city) => {
       if (groups.size > 1 || city !== 'Everywhere') list.append(h('div', { class: 'section-title' }, h('span', null, line('pin'), ' ' + city)));
-      list.append(h('div', { class: 'feed-tiles' }, fs.map((f) => h('a', { class: 'feed-tile', href: '#/feeds/' + encodeURIComponent(f.topic + '@' + (f.city || '')) },
-        h('span', { class: 'feed-ico' }, line(feedTopicIcon(f.topic))),
-        h('span', { class: 'feed-name' }, h('strong', { text: f.topic }), h('span', { text: f.users.length + (f.users.length === 1 ? ' account' : ' accounts') })),
-        h('span', { class: 'feed-open', text: 'Read ›' })))));
+      const tile = (f) => {
+        const inner = [h('span', { class: 'feed-ico' }, line(feedTopicIcon(f.topic))),
+          h('span', { class: 'feed-name' }, h('strong', { text: f.topic }), h('span', { text: f.users.length + (f.users.length === 1 ? ' account' : ' accounts') })),
+          feedArrange ? h('span', { class: 'feed-grip', 'aria-hidden': 'true', text: '⠿' }) : h('span', { class: 'feed-open', text: 'Read ›' })];
+        return feedArrange ? h('div', { class: 'feed-tile', 'data-key': keyOf(f) }, inner)
+          : h('a', { class: 'feed-tile', href: '#/feeds/' + encodeURIComponent(keyOf(f)) }, inner);
+      };
+      const grid = h('div', { class: 'feed-tiles' + (feedArrange ? ' arranging' : '') }, fs.map(tile));
+      list.append(grid);
+      if (feedArrange) makeSortable(grid, '.feed-tile', async () => {
+        const order = [...list.querySelectorAll('.feed-tiles [data-key]')].map((t) => t.dataset.key);
+        try { const res = await api('PUT', '/feeds/order', { order }); if (Array.isArray(res)) { taste = { ...taste, feeds: res }; saveCache(); } }
+        catch (e) { toast(/not found/i.test(e.message) ? 'Arranging needs the new server code – copy it again in Setup' : e.message); }
+      });
     });
     // Editing is rarely needed – folded away until you open it.
     list.append(h('details', { class: 'feed-edit-all' },
