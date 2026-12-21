@@ -770,7 +770,7 @@
   function eventFinder(prefs, rerender) {
     const ai = eventsData ? eventsData.ai : inApp();
     const city = h('input', { class: 'input city', value: finder.city || prefs.city || 'Wien', 'aria-label': 'City', enterkeyhint: 'search' });
-    const text = h('input', { class: 'input', placeholder: 'Anything specific? e.g. techno, natural wine, jazz', value: finder.text, enterkeyhint: 'search' });
+    const text = h('input', { class: 'input', placeholder: 'Anything specific? e.g. jazz, wine', value: finder.text, enterkeyhint: 'search' });
     text.addEventListener('input', () => { finder.text = text.value; });
     city.addEventListener('input', () => { finder.city = city.value; });
     const whenRow = h('div', { class: 'facets', role: 'group', 'aria-label': 'When' },
