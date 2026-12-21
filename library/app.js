@@ -2358,7 +2358,8 @@
       + '&igf-users=' + encodeURIComponent((f.users || []).slice(0, 120).join(',')), true);
   }
   function feedTopicIcon(t) { const m = ICON_GUESS.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; }
-  let feedArrange = false;
+  let feedArrange = false, feedOrderDirty = false;
+  const keyOf = (f) => f.topic + '@' + (f.city || '');
   // Drag to reorder (mouse and touch). The dragged item swaps places with the one under the pointer; drop saves.
   function makeSortable(box, sel, onDrop) {
     let drag = null, moved = false;
@@ -2392,8 +2393,14 @@
     feeds.forEach((f) => { const k = f.city || 'Everywhere'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(f); });
     if (feeds.length > 1) list.append(h('div', { class: 'feeds-head' },
       feedArrange ? h('span', { class: 'hint', text: 'Drag the tiles into the order you like.' }) : h('span'),
-      h('button', { type: 'button', class: 'link-btn', text: feedArrange ? 'Done' : 'Arrange', onclick: () => { feedArrange = !feedArrange; render(); } })));
-    const keyOf = (f) => f.topic + '@' + (f.city || '');
+      h('button', { type: 'button', class: 'link-btn', text: feedArrange ? 'Done' : 'Arrange', onclick: () => {
+        if (feedArrange && feedOrderDirty) {
+          feedOrderDirty = false;
+          const order = ((taste && taste.feeds) || []).map(keyOf);
+          api('PUT', '/feeds/order', { order }).catch((e) => toast(/not found/i.test(e.message) ? 'Arranging needs the new server code – copy it again in Setup' : e.message));
+        }
+        feedArrange = !feedArrange; render();
+      } })));
     groups.forEach((fs, city) => {
       if (groups.size > 1 || city !== 'Everywhere') list.append(h('div', { class: 'section-title' }, h('span', null, line('pin'), ' ' + city)));
       const tile = (f) => {
@@ -2405,10 +2412,13 @@
       };
       const grid = h('div', { class: 'feed-tiles' + (feedArrange ? ' arranging' : '') }, fs.map(tile));
       list.append(grid);
-      if (feedArrange) makeSortable(grid, '.feed-tile', async () => {
+      // Keep the new order right away (no waiting for the server); it is sent once on "Done".
+      if (feedArrange) makeSortable(grid, '.feed-tile', () => {
         const order = [...list.querySelectorAll('.feed-tiles [data-key]')].map((t) => t.dataset.key);
-        try { const res = await api('PUT', '/feeds/order', { order }); if (Array.isArray(res)) { taste = { ...taste, feeds: res }; saveCache(); } }
-        catch (e) { toast(/not found/i.test(e.message) ? 'Arranging needs the new server code – copy it again in Setup' : e.message); }
+        const all = (taste && taste.feeds) || [];
+        const pos = (f) => { const i = order.indexOf(keyOf(f)); return i < 0 ? order.length + all.indexOf(f) : i; };
+        taste = { ...taste, feeds: [...all].sort((a, b) => pos(a) - pos(b)) };
+        feedOrderDirty = true; saveCache();
       });
     });
     // Editing is rarely needed – folded away until you open it.
