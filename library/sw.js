@@ -1,5 +1,5 @@
 // Keeps the app shell available offline. The library data itself is cached by the app.
-const CACHE = 'library-v48';
+const CACHE = 'library-v49';
 const SHELL = ['./', 'index.html', 'demo.js', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
@@ -15,7 +15,8 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // no-cache: always ask GitHub Pages whether the file changed (cheap), instead of using the browser's 10-minute copy.
+    fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' })
       .then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return res; })
       .catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))),
   );
