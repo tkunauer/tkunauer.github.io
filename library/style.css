@@ -635,3 +635,8 @@ button.fp-ph { width: 100%; border: 0; padding: 0; cursor: pointer; font: inheri
 .crew-dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; flex: none; }
 .map-recent { margin-bottom: 14px; }
 .crews .feed-add { margin: 8px 0; }
+.feed-edit-all { margin-top: 18px; }
+.feed-edit-all > summary { cursor: pointer; list-style: none; }
+.feed-edit-all > summary::-webkit-details-marker { display: none; }
+.feed-edit-all > summary::after { content: '›'; font-size: 18px; transform: rotate(90deg); transition: transform .15s; }
+.feed-edit-all[open] > summary::after { transform: rotate(-90deg); }

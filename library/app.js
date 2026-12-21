@@ -2345,7 +2345,7 @@
   function feedTopicIcon(t) { const m = ICON_GUESS.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; }
   function renderFeeds(list) {
     const feeds = (taste && taste.feeds) || [];
-    list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Your own feeds: the newest posts of the accounts you chose, per topic and city – no algorithm.'));
+    list.append(h('p', { class: 'hint', style: 'margin:4px 0 14px' }, 'Your own feeds: the newest posts of the accounts you chose, per topic – no algorithm.'));
     if (taste && !Array.isArray(taste.feeds)) {
       list.append(h('div', { class: 'empty' }, h('strong', { text: 'Server update needed' }),
         'Your feeds are already prepared, but your server still runs the old code and does not send them. On the setup page (library/setup.html) tap “Copy server code”, paste it into the Supabase function “api” and deploy – then reload.'));
@@ -2358,15 +2358,16 @@
     [...feeds].sort((a, b) => rank(a) - rank(b) || String(a.city || '').localeCompare(String(b.city || '')) || a.topic.localeCompare(b.topic))
       .forEach((f) => { const k = f.city || 'Everywhere'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(f); });
     groups.forEach((fs, city) => {
-      list.append(h('div', { class: 'section-title' }, h('span', null, line('pin'), ' ' + city)));
+      if (groups.size > 1 || city !== 'Everywhere') list.append(h('div', { class: 'section-title' }, h('span', null, line('pin'), ' ' + city)));
       list.append(h('div', { class: 'feed-tiles' }, fs.map((f) => h('a', { class: 'feed-tile', href: '#/feeds/' + encodeURIComponent(f.topic + '@' + (f.city || '')) },
         h('span', { class: 'feed-ico' }, line(feedTopicIcon(f.topic))),
         h('span', { class: 'feed-name' }, h('strong', { text: f.topic }), h('span', { text: f.users.length + (f.users.length === 1 ? ' account' : ' accounts') })),
         h('span', { class: 'feed-open', text: 'Read ›' })))));
     });
-    list.append(h('div', { class: 'section-title' }, 'Edit the lists'));
-    feeds.forEach((f) => list.append(feedCard(f)));
-    list.append(newFeedForm());
+    // Editing is rarely needed – folded away until you open it.
+    list.append(h('details', { class: 'feed-edit-all' },
+      h('summary', { class: 'section-title' }, h('span', { text: 'Edit the lists' })),
+      feeds.map(feedCard), newFeedForm()));
   }
 
   // One post of a feed: who and when, the picture on its own, the caption below, clear actions.
