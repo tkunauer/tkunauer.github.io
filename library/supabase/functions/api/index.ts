@@ -1291,11 +1291,12 @@ async function eventsFolder(): Promise<string | null> {
 }
 
 // Searches from before the current search rules are not reused.
-const SCOUT_SINCE = Date.parse("2026-12-21T09:00:00Z");
+const SCOUT_SINCE = Date.parse("2026-12-21T09:45:00Z");
 const SCOUT_SYSTEM = `Du suchst Veranstaltungen für ein Paar, das gezielt ausgeht, statt sich von Algorithmen berieseln zu lassen: Partys, Clubs, Konzerte, Live-Musik, Food-Pop-ups und neue Lokale, Märkte, Festivals, Vernissagen, Ausstellungseröffnungen, Kunst und Kultur. Zuhause sind sie in Wien, oft aber auf Reisen – es gilt die genannte Stadt.
 Suche im Web nach konkreten Terminen im angegebenen Zeitraum: Programme von Lokalen, Clubs und Veranstaltern, Stadtmagazine und Kalender (in Wien z. B. Falter, Resident Advisor, wien.info, oeticket, Stadtbekannt; anderswo die lokalen Entsprechungen), Ankündigungen von Pop-ups.
 Ihr Geschmack: klein, unabhängig, leistbar, aus der Szene der Stadt. Bei Food-Pop-ups meinen sie echte Pop-ups: Gastköch:innen und Takeovers in kleinen Cafés, Bistros, Weinbars und Beisln, Supper Clubs, Kollaborationen zwischen Lokalen, Bäckereien oder Food-Trucks, Ein-Tages-Aktionen, Märkte, Neueröffnungen kleiner Lokale. Nicht: Luxushotels und Grandhotels (Imperial, Park Hyatt, Sacher & Co.), teure Brunches, Gala-Dinner, Fine-Dining-Menüs, Ketten, Firmen- und Touristenevents, Weihnachtsmärkte der Großanbieter – außer sie fragen ausdrücklich danach. Lieber weniger Treffer als unpassende.
 Die beste Quelle sind die Instagram-Posts der Lokale und Leute, denen sie folgen (unten mitgeschickt, falls vorhanden): Was dort für den Zeitraum angekündigt ist, kommt zuerst in die Liste – mit dem Link zum Post als Quelle.
+Nur Termine, die zur gesuchten Art passen: Wer Food-Pop-ups sucht, bekommt keine Konzerte oder Clubnächte, auch wenn sonst nichts zu finden ist. Findest du nichts Passendes, sag das einfach – eine leere Liste ist besser als eine falsche.
 Nur Termine, die du in einer Quelle gefunden hast und die im Zeitraum liegen. Nichts erfinden; Datum, Uhrzeit und Ort genau wie in der Quelle. Lieber 6 gute als 15 vage. Pro Termin: Name, Datum und Uhrzeit, Ort mit Adresse, Art, Preis falls bekannt, Link zur Quelle, ein Satz, warum es zum Paar passt. Antworte auf Deutsch.`;
 
 /** Recent Instagram posts of followed accounts that announce something (from the feed cache) – the best source for small pop-ups. */
@@ -1357,8 +1358,8 @@ async function scoutEvents(o: { query: string; city: string; from: string; to: s
   const parsed = await anthropic.messages.parse({
     model: MODEL, max_tokens: 8000,
     output_config: { effort: "low", format: zodOutputFormat(EventList) },
-    system: "Übertrage die gefundenen Veranstaltungen in die Liste. Nur was im Text steht, nichts ergänzen. starts/ends als JJJJ-MM-TTTHH:MM Ortszeit (ohne Uhrzeit JJJJ-MM-TT). url: Link zur Quelle oder zu den Tickets des Termins. summary: ein Satz auf Deutsch, warum es passt.",
-    messages: [{ role: "user", content: `Zeitraum ${o.from} bis ${o.to}, Stadt ${o.city}.\n\n${text.slice(0, 30000)}\n\nQuellen:\n${[...sources].slice(0, 40).join("\n")}` }],
+    system: "Übertrage die gefundenen Veranstaltungen in die Liste. Nur was im Text steht, nichts ergänzen. Lass alles weg, was nicht zur Suche passt (andere Art – z. B. ein Konzert, wenn Essen gesucht ist –, falsche Stadt oder außerhalb des Zeitraums); dann lieber eine leere Liste. starts/ends als JJJJ-MM-TTTHH:MM Ortszeit (ohne Uhrzeit JJJJ-MM-TT). url: Link zur Quelle oder zu den Tickets des Termins. summary: ein Satz auf Deutsch, warum es passt.",
+    messages: [{ role: "user", content: `Gesucht: ${o.query}. Zeitraum ${o.from} bis ${o.to}, Stadt ${o.city}.\n\n${text.slice(0, 30000)}\n\nQuellen:\n${[...sources].slice(0, 40).join("\n")}` }],
   });
   await track("events", parsed);
   const list = (parsed.parsed_output?.events ?? []).map((e) => normEvent(e)).filter((e): e is NonNullable<EventData> => !!e && !!e.name);

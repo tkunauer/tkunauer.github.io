@@ -867,7 +867,8 @@
       const card = findCard(lastSearch, 'Found: ' + shortDate(lastSearch.date_from) + (lastSearch.date_to !== lastSearch.date_from ? ' – ' + shortDate(lastSearch.date_to) : '') + (lastSearch.city ? ' · ' + lastSearch.city : ''));
       // The quick search reads your accounts' posts and a few calendars; the whole web costs more, so it's a second step.
       if (lastSearch.kind === 'search' && lastSearch.status === 'ready' && !finder.busy) {
-        card.append(h('p', { class: 'hint', style: 'margin:10px 0 6px', text: 'From your accounts’ Instagram posts and your calendars. Missing something?' }),
+        const none = !(lastSearch.events || []).length;
+        card.append(h('p', { class: 'hint', style: 'margin:10px 0 6px', text: none ? 'Nothing fitting in your accounts’ posts and your calendars.' : 'From your accounts’ Instagram posts and your calendars. Missing something?' }),
           h('button', { class: 'btn secondary small', type: 'button', text: 'Search the whole web too · ~3 ct', onclick: async () => {
             finder.busy = true; rerender();
             try {
