@@ -2051,10 +2051,20 @@ async function itemFrames(id: string, b: Item) {
   const frames = arr(b.frames).map((f) => String(f).replace(/^data:image\/jpeg;base64,/, "")).filter((f) => /^[A-Za-z0-9+/=]+$/.test(f) && f.length < 700000).slice(0, 20);
   if (!frames.length) throw new Error("No pictures from the video");
   if (!anthropic) throw new Error("No Claude API key on the server (secret ANTHROPIC_API_KEY).");
-  const { data: item } = await db.from("items").select("extra").eq("id", id).maybeSingle();
+  const { data: item } = await db.from("items").select("extra,source,author,ig_code").eq("id", id).maybeSingle();
   if (!item) throw new Error("Not found");
-  await db.from("items").update({ status: "processing", error: null, extra: { ...(item.extra ?? {}), frames_at: new Date().toISOString(), frames: frames.length } }).eq("id", id);
-  runInBackground(analyseWithClaudeApi(id, frames));
+  const extra = { ...(item.extra ?? {}), frames_at: new Date().toISOString(), frames: frames.length };
+  await db.from("items").update({ status: "processing", error: null, extra }).eq("id", id);
+  runInBackground((async () => {
+    // What is said in the video, too (needs the OPENAI_API_KEY secret).
+    if (!extra.transcript && Deno.env.get("OPENAI_API_KEY") && item.source === "instagram" && item.author) {
+      const m = await igPostByCode(String(item.author).replace(/^@/, ""), item.ig_code).catch(() => null);
+      const said = m?.video ? await transcribe(m.video).catch((e) => { console.warn("transcript", e instanceof Error ? e.message : e); return null; }) : null;
+      console.log("transcript", said ? said.length + " characters" : "none");
+      if (said) await db.from("items").update({ extra: { ...extra, transcript: said } }).eq("id", id);
+    }
+    await analyseWithClaudeApi(id, frames);
+  })());
   return { ok: true, frames: frames.length };
 }
 

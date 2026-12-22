@@ -136,7 +136,7 @@
   async function readNewVideos() {
     if (!inApp() || stillsBusy || isDemo()) return;
     const tried = stillsTried();
-    const next = items.find((i) => i.source === 'instagram' && i.ig_code && i.status === 'ready' && !(i.extra && i.extra.frames_at) && !tried[i.id]
+    const next = items.find((i) => i.source === 'instagram' && i.ig_code && (i.status === 'ready' || i.status === 'waiting_ai') && !(i.extra && i.extra.frames_at) && !tried[i.id]
       && Date.now() - Date.parse(i.created_at) < 14 * 86400000);
     if (!next) return;
     if (await readVideo(next, true)) { await new Promise((ok) => setTimeout(ok, 1500)); startPolling(); }
@@ -1906,7 +1906,7 @@
         : askClaudeBtn('Analyse in Claude', 'Werte diesen Eintrag in unserer Library aus (id ' + i.id + '): sortieren, Rezept aufbereiten, Küchenchef-Auswertung.')));
     if (i.error) body.append(h('div', { class: 'notice' + (i.status === 'error' ? ' err' : ''), text: i.error }));
     // Recipes are often only in the video: read its pictures (and what is said) once.
-    if (inApp() && i.source === 'instagram' && i.ig_code && !isBusy(i) && !isNew(i)) {
+    if (inApp() && i.source === 'instagram' && i.ig_code && !isBusy(i)) {
       const done = i.extra && i.extra.frames_at;
       body.append(h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn secondary small', type: 'button', text: done ? 'Read the video again' : 'Read the video too', onclick: async (e) => {
         const b = e.currentTarget; b.disabled = true; b.textContent = 'Reading the video…';
