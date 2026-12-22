@@ -706,9 +706,11 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
       : await scrapeWeb(item.url).catch(() => ({ title: null, author: null, caption: null, image: null, jsonLdRecipe: null }));
     // Caption read by the Instagram Focus script (logged in) beats the public page; the tile's alt text is the last resort.
     // The official API gives the full caption of professional accounts – used when it is longer (Focus sometimes only sees the start).
-    const api = item.source === "instagram" && item.author ? await igPostByCode(item.author, item.ig_code).catch(() => null) : null;
-    let caption = pastedCaption ?? item.caption ?? scraped.caption ?? item.extra?.fallback_text ?? null;
-    if (api?.caption && api.caption.length > (caption?.length ?? 0)) caption = api.caption;
+    const api = item.source === "instagram" && item.author ? await igPostByCode(String(item.author).replace(/^@/, ""), item.ig_code).catch((e) => { console.warn("ig caption", e instanceof Error ? e.message : e); return null; }) : null;
+    // Without a pasted caption the longest one wins: Focus sometimes only sees the start ("… more").
+    const longest = [item.caption, scraped.caption, api?.caption].filter((c): c is string => !!c && !!c.trim()).sort((x, y) => y.length - x.length)[0];
+    const caption = pastedCaption ?? longest ?? item.extra?.fallback_text ?? null;
+    if (item.source === "instagram") console.log("caption lengths", { focus: item.caption?.length ?? 0, embed: scraped.caption?.length ?? 0, api: api?.caption?.length ?? 0 });
     let cover_path = item.cover_path;
     const fresh = await storeCover(id, scraped.image ?? item.extra?.image_url ?? api?.image ?? null);
     if (fresh) {
@@ -741,9 +743,9 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
 const today = () => new Date().toLocaleDateString("de-AT", { timeZone: "Europe/Vienna", day: "numeric", month: "long", year: "numeric" });
 
 const RULES = `Regeln:
-- Arbeite nur mit dem gegebenen Text. Erfinde keine Zutaten, Mengen, Schritte oder Orte.
+- Arbeite nur mit dem gegebenen Text. Erfinde keine Orte oder Fakten; Zutaten, Mengen und Schritte ergänzt du nur nach der Rezept-Regel unten und kennzeichnest das.
 - Schreibe Titel, Zusammenfassung, Rezept, Tipps und Tags auf Deutsch. Rechne Mengen in metrische Einheiten um (g, ml, EL, TL, °C). Fehlt eine Menge, setze quantity auf null.
-- Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false.
+- Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false. Ein Rezept hat aber immer eine Zutatenliste mit Mengen und nummerierbare Schritte: Fehlen sie im Text, ergänzt du sie als erfahrener Koch passend zum Gericht (realistische Mengen für die genannte oder 2 Portionen) und schreibst in notes klar: „Zutaten und Schritte stehen nicht im Beitrag – vom Küchenchef ergänzt.“ Was im Text steht, hat immer Vorrang.
 - Wähle für folder den passendsten Ordner aus der Liste (den genauesten Unterordner) und schreib den Pfad exakt wie in der Liste. Passt keiner, leer lassen.
 - Bei Rezepten füllst du "chef" als persönlicher Küchenchef des Paares: ein Restaurantkoch, dessen Ideen in einer normalen Haushaltsküche machbar bleiben. Standards: raffiniert, nichts Langweiliges; lokale und saisonale Produkte, gern etwas premium; möglichst viel vorbereitbar. Zuhause kocht das Paar in ${CHEF_LOCATION}, es ist aber oft auf Reisen: nenne regionale Produkte von dort, außer der Beitrag oder die Notiz nennt einen anderen Ort – dann passend zu diesem. Sag ehrlich, wenn etwas zu aufwendig, nicht saisonal oder riskant ist, immer mit Alternative. Das Originalrezept bleibt unverändert, Ideen kommen nur in "chef".
 - Bei Orten (places) gibst du immer das Land an (country, auf Englisch wie die Länder-Ordner, z. B. „Japan“, „Austria“, „Spain“), wenn es aus dem Text oder der Stadt eindeutig hervorgeht.
