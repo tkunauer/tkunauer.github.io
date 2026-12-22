@@ -1798,19 +1798,38 @@
     // Picture on the left and the text on the right on a wide screen; one column on the phone.
     const body = h('div', { class: 'detail-main' });
     const src = coverUrl(i.cover_path);
+    // An Instagram post looks like in the feed: profile, the picture or video right here, likes, the caption.
+    if (i.source === 'instagram' && i.ig_code && !isDemo()) {
+      const u = String(i.author || '').replace(/^@/, '') || 'instagram';
+      const base = { u, code: i.ig_code, permalink: i.url, at: Date.parse(i.created_at) || Date.now(), img: src || null, video: null, poster: null,
+        reel: /\/reels?\//.test(i.url || ''), text: i.caption || '', pic: null, likes: null, comments: null };
+      const side = h('div', { class: 'detail-side detail-post' });
+      const show = (x) => { side.textContent = ''; const c = feedPostCard(x, '', null, false, x.video ? () => openReels([x], 0) : null); c.querySelector('.fp-who small').textContent = 'Saved post'; side.append(c); };
+      show(base);
+      sheetBody.append(h('div', { class: 'detail' }, side, body));
+      // Fresh links from Instagram's API (professional accounts): the video plays here, likes and profile picture show.
+      api('GET', '/items/' + i.id + '/media').then((m) => {
+        if (!side.isConnected) return;
+        // Not a professional account: Instagram's own player, cut to the picture or video.
+        if (!m || !m.found) { show({ ...base, img: null, poster: base.img || 'x', reel: base.reel }); return; }
+        show({ ...base, img: m.slides ? null : (m.video ? null : (m.image || base.img)), video: m.video || null, poster: m.poster || base.img,
+          reel: base.reel || !!m.reel, pic: m.pic || null, likes: m.likes, comments: m.comments, slides: m.slides || undefined });
+      }).catch(() => {});
+    }
     const media = h('div', { class: 'media' });
     const showPlayer = () => {
       media.textContent = '';
       if (isDemo()) { media.append(h('div', { class: 'demo-video', text: 'In the real app, the Instagram video plays right here.' })); return; }
       media.append(h('iframe', { src: 'https://www.instagram.com/p/' + encodeURIComponent(i.ig_code) + '/embed/', allow: 'autoplay; encrypted-media; picture-in-picture', allowfullscreen: true, loading: 'lazy', title: 'Instagram post' }));
     };
-    if (i.source === 'instagram' && i.ig_code) {
+    if (i.source === 'instagram' && i.ig_code && !isDemo()) { /* shown above, like in the feed */ }
+    else if (i.source === 'instagram' && i.ig_code) {
       if (src) media.append(h('img', { src, alt: '' }), h('button', { class: 'bigplay', 'aria-label': 'Play', onclick: showPlayer }, h('span', null, icon('play'))));
       else showPlayer();
     } else if (src) {
       media.append(h('img', { src, alt: '' }));
     }
-    sheetBody.append(h('div', { class: 'detail' }, h('div', { class: 'detail-side' }, media), body));
+    if (!(i.source === 'instagram' && i.ig_code && !isDemo())) sheetBody.append(h('div', { class: 'detail' }, h('div', { class: 'detail-side' }, media), body));
 
     body.append(h('div', { class: 'detail-title', text: i.title || (isBusy(i) ? 'Reading the post…' : hostOf(i.url)) }));
     body.append(h('div', { class: 'detail-sub' },
@@ -1849,7 +1868,7 @@
     });
     body.append(h('div', { class: 'panel' }, h('h3', { text: 'Our note' }), note));
 
-    if (i.caption) body.append(h('div', { class: 'panel' }, h('details', null, h('summary', { text: i.source === 'instagram' ? 'Original caption' : 'Page text' }), h('div', { class: 'caption', text: i.caption.slice(0, 6000) }))));
+    if (i.caption && !(i.source === 'instagram' && i.ig_code && !isDemo())) body.append(h('div', { class: 'panel' }, h('details', null, h('summary', { text: i.source === 'instagram' ? 'Original caption' : 'Page text' }), h('div', { class: 'caption', text: i.caption.slice(0, 6000) }))));
 
     body.append(h('div', { class: 'row', style: 'margin-top:20px' },
       h('a', { class: 'btn secondary', href: i.source === 'instagram' && /^https:\/\/(www\.)?instagram\.com\//.test(i.url) ? igHref(i.url) : i.url, target: '_blank', rel: 'noopener' }, i.source === 'instagram' ? 'Open on Instagram' : 'Open website'),
@@ -2709,7 +2728,7 @@
           avatar(x, 'fp-ava'),
           h('span', { class: 'fp-who' }, h('strong', { text: x.u }), h('small', { text: (x.reel ? 'Reel · ' : x.video ? 'Video · ' : '') + ago(x.at) }))),
         whenTxt ? h('span', { class: 'fp-when', text: '📅 ' + whenTxt }) : null,
-        h('button', { type: 'button', class: 'fp-x', title: 'Remove @' + x.u + ' from ' + topic, 'aria-label': 'Remove @' + x.u + ' from ' + topic, onclick: onRemove }, '✕')),
+        onRemove ? h('button', { type: 'button', class: 'fp-x', title: 'Remove @' + x.u + ' from ' + topic, 'aria-label': 'Remove @' + x.u + ' from ' + topic, onclick: onRemove }, '✕') : null),
       (x.sum || offTopic) ? h('a', { class: 'fp-open fp-top', href: open, target: '_blank', rel: 'noopener' },
         x.sum ? h('p', { class: 'fp-sum', text: x.sum }) : null,
         offTopic ? h('p', { class: 'fp-off', text: 'Doesn’t fit ' + topic }) : null) : null,

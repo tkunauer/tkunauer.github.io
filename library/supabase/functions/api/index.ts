@@ -238,6 +238,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
       if (req.method === "POST" && parts.length === 1) return json(await createItem(body), 201);
       const id = parts[1];
       if (req.method === "POST" && parts[2] === "reprocess") return json(await reprocess(id, body));
+      if (req.method === "GET" && parts[2] === "media") return json(await itemMedia(id));
       if (req.method === "PATCH") return json(await updateItem(id, body));
       if (req.method === "DELETE") return json(await deleteItem(id));
     }
@@ -704,9 +705,12 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
       ? await scrapeInstagram(item.ig_code)
       : await scrapeWeb(item.url).catch(() => ({ title: null, author: null, caption: null, image: null, jsonLdRecipe: null }));
     // Caption read by the Instagram Focus script (logged in) beats the public page; the tile's alt text is the last resort.
-    const caption = pastedCaption ?? item.caption ?? scraped.caption ?? item.extra?.fallback_text ?? null;
+    // The official API gives the full caption of professional accounts – used when it is longer (Focus sometimes only sees the start).
+    const api = item.source === "instagram" && item.author ? await igPostByCode(item.author, item.ig_code).catch(() => null) : null;
+    let caption = pastedCaption ?? item.caption ?? scraped.caption ?? item.extra?.fallback_text ?? null;
+    if (api?.caption && api.caption.length > (caption?.length ?? 0)) caption = api.caption;
     let cover_path = item.cover_path;
-    const fresh = await storeCover(id, scraped.image ?? item.extra?.image_url ?? null);
+    const fresh = await storeCover(id, scraped.image ?? item.extra?.image_url ?? api?.image ?? null);
     if (fresh) {
       if (cover_path) await db.storage.from(BUCKET).remove([cover_path]);
       cover_path = fresh;
@@ -883,6 +887,12 @@ const Extraction = z.object({
 
 let extractionSchema = "";
 const EXTRACTION_SCHEMA_GET = () => extractionSchema || (extractionSchema = JSON.stringify(z.toJSONSchema(Extraction)));
+/** Claude sometimes answers in the schema's own shape ({ properties: {...} }) – take the values out. */
+function unwrapAnswer(x: Item | null): Item | null {
+  if (!x) return null;
+  if (!x.title && !x.summary && x.properties && typeof x.properties === "object") return x.properties as Item;
+  return x;
+}
 /** The first JSON object in a text (also inside a ```json block). */
 function readJson(t: string): Item | null {
   const a = t.indexOf("{"), b = t.lastIndexOf("}");
@@ -904,13 +914,14 @@ async function analyseWithClaudeApi(id: string) {
       // The schema is too large for constrained output (the API refuses its grammar), so it is described
       // in the prompt and the answer is read leniently (normalize() accepts missing or extra fields).
       output_config: { effort: "medium" },
-      messages: [{ role: "user", content: `Antworte ausschließlich mit einem JSON-Objekt (ohne Markdown-Codeblock) nach diesem JSON-Schema:\n${EXTRACTION_SCHEMA_GET()}\n\nHeute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` }],
+      messages: [{ role: "user", content: `Antworte ausschließlich mit einem JSON-Objekt mit deinen Werten (nicht mit dem Schema selbst, ohne Markdown-Codeblock). Es muss diesem JSON-Schema entsprechen; title und summary sind immer gefüllt:\n${EXTRACTION_SCHEMA_GET()}\n\nHeute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` }],
     });
     await track("analyse", response);
     if (response.stop_reason === "refusal") throw new Error("The AI declined to process this post.");
     if (response.stop_reason === "max_tokens") throw new Error("The post was too long to process.");
-    const parsed = readJson(response.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join(""));
-    if (!parsed) throw new Error("Could not read the AI's answer.");
+    const text = response.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("");
+    const parsed = unwrapAnswer(readJson(text));
+    if (!parsed || (!str(parsed.title) && !str(parsed.summary))) { console.warn("analysis answer", text.slice(0, 600)); throw new Error("Could not read the AI's answer."); }
     await applyAnalysis(id, parsed);
   } catch (e) {
     let msg = e instanceof Error ? e.message : String(e);
@@ -1967,6 +1978,37 @@ async function discover(u: string): Promise<{ name: string; posts: IgPost[]; las
   const lastAt = stamps.length ? new Date(Math.max(...stamps)).toISOString() : null;
   const sample = media.map((m) => ({ at: String(m.timestamp || "").slice(0, 10), text: String(m.caption || "").replace(/\s+/g, " ").slice(0, 220) }));
   return { name, posts, lastAt, sample };
+}
+
+/** One post of a professional account by its short code (among its last 50): full caption and media. */
+async function igPostByCode(u: string, code: string | null) {
+  if (!code || !Deno.env.get("IG_TOKEN") || !USER_RE.test(u)) return null;
+  const a = await igAccount();
+  const fields = `business_discovery.username(${u}){profile_picture_url,media.limit(50){caption,permalink,media_type,media_product_type,media_url,thumbnail_url,like_count,comments_count,children.limit(10){media_type,media_url,thumbnail_url}}}`;
+  const r = await graph(`/${a.id}?fields=${encodeURIComponent(fields)}`, a.token);
+  // deno-lint-ignore no-explicit-any
+  const m = (r.business_discovery?.media?.data ?? []).find((x: any) => codeOf(x.permalink || "") === code);
+  if (!m) return null;
+  const video = m.media_type === "VIDEO" ? (m.media_url || null) : null;
+  const num = (v: unknown) => typeof v === "number" && v >= 0 ? v : null;
+  // deno-lint-ignore no-explicit-any
+  const kids: any[] = m.children?.data ?? [];
+  return {
+    caption: String(m.caption || "") || null, image: video ? (m.thumbnail_url || null) : (m.media_url || m.thumbnail_url || null), video,
+    poster: video ? (m.thumbnail_url || null) : null, reel: m.media_product_type === "REELS" || m.media_type === "VIDEO",
+    likes: num(m.like_count), comments: num(m.comments_count), pic: String(r.business_discovery?.profile_picture_url || "") || null,
+    slides: kids.length > 1 ? kids.map((c) => c.media_type === "VIDEO" ? { img: null, video: c.media_url || null, poster: c.thumbnail_url || null } : { img: c.media_url || null, video: null, poster: null }) : null,
+  };
+}
+
+/** Fresh picture/video links, likes and profile picture of a saved Instagram post (the file links expire, so they aren't stored). */
+async function itemMedia(id: string) {
+  const { data: item } = await db.from("items").select("source,author,ig_code").eq("id", id).maybeSingle();
+  if (!item || item.source !== "instagram" || !item.author) return { found: false };
+  const m = await igPostByCode(String(item.author).replace(/^@/, ""), item.ig_code).catch(() => null);
+  if (!m) return { found: false };
+  const { caption: _c, ...rest } = m;
+  return { found: true, ...rest };
 }
 
 /** Does the key itself still work? (a plain request for our own account) */
