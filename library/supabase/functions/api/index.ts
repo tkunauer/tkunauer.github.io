@@ -2053,7 +2053,9 @@ async function itemFrames(id: string, b: Item) {
   if (!anthropic) throw new Error("No Claude API key on the server (secret ANTHROPIC_API_KEY).");
   const { data: item } = await db.from("items").select("extra,source,author,ig_code").eq("id", id).maybeSingle();
   if (!item) throw new Error("Not found");
-  const extra = { ...(item.extra ?? {}), frames_at: new Date().toISOString(), frames: frames.length };
+  // What is said in the video: recognised in the app (on the device), else on the server with an optional OpenAI key.
+  const heard = str(b.transcript, 20000);
+  const extra = { ...(item.extra ?? {}), frames_at: new Date().toISOString(), frames: frames.length, ...(heard ? { transcript: heard } : {}) };
   await db.from("items").update({ status: "processing", error: null, extra }).eq("id", id);
   runInBackground((async () => {
     // What is said in the video, too (needs the OPENAI_API_KEY secret).

@@ -93,10 +93,37 @@
   function markStills(id) { const t = stillsTried(); t[id] = Date.now(); const ks = Object.keys(t).sort((a, b) => t[b] - t[a]); ks.slice(300).forEach((k) => delete t[k]); store.set(STILLS_KEY, t); }
   const waitFor = (el, ev, ms) => new Promise((ok, fail) => { const tm = setTimeout(() => fail(new Error(ev + ' timeout')), ms); el.addEventListener(ev, () => { clearTimeout(tm); ok(); }, { once: true }); });
   // Stills spread over the whole video, at most 768 px, as JPEG (base64 without the data: prefix).
-  async function videoStills(id, max = 16) {
+  async function videoBlob(id) {
     const res = await fetch(apiBase() + '/items/' + id + '/video', { headers: { 'x-space-code': config.code } });
-    if (!res.ok) return null; // a photo, or an account the API can't read
-    const url = URL.createObjectURL(await res.blob());
+    return res.ok ? await res.blob() : null; // null: a photo, or an account the API can't read
+  }
+  // What is said in the video, recognised on this device (Whisper, open source; no account or key).
+  // The model (about 80 MB) is downloaded once and then stays in the browser.
+  let asrModel = null;
+  async function speechToText(blob) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC || !window.OfflineAudioContext) return null;
+    const ac = new AC();
+    let buf;
+    try { buf = await ac.decodeAudioData(await blob.arrayBuffer()); } catch { return null; } finally { ac.close && ac.close(); }
+    if (!buf || buf.duration < 1) return null;
+    const secs = Math.min(buf.duration, 600);
+    const off = new OfflineAudioContext(1, Math.ceil(secs * 16000), 16000);
+    const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+    const audio = (await off.startRendering()).getChannelData(0);
+    let peak = 0; for (let j = 0; j < audio.length; j += 97) peak = Math.max(peak, Math.abs(audio[j]));
+    if (peak < 0.01) return null; // silent
+    if (!asrModel) {
+      const T = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');
+      T.env.allowLocalModels = false;
+      asrModel = await T.pipeline('automatic-speech-recognition', 'onnx-community/whisper-base', { dtype: 'q8' });
+    }
+    const out = await asrModel(audio, { chunk_length_s: 30, stride_length_s: 5 });
+    const text = String((out && out.text) || '').trim();
+    return text.length > 3 ? text.slice(0, 20000) : null;
+  }
+  async function videoStills(blob, max = 16) {
+    const url = URL.createObjectURL(blob);
     const v = h('video', { class: 'stills-video', muted: true, playsinline: true, preload: 'auto' });
     v.muted = true; v.src = url;
     document.body.append(v); // Safari on the iPhone decodes reliably only while the video is in the page
@@ -124,9 +151,12 @@
     stillsBusy = true;
     try {
       markStills(i.id);
-      const frames = await videoStills(i.id);
+      const blob = await videoBlob(i.id);
+      const frames = blob ? await videoStills(blob) : null;
       if (!frames || !frames.length) { if (!quiet) toast('No video to read for this post'); return false; }
-      await api('POST', '/items/' + i.id + '/frames', { frames });
+      if (!quiet) toast(asrModel ? 'Listening to the video…' : 'Listening to the video… (the first time loads the speech model, about 80 MB)');
+      const transcript = await speechToText(blob).catch((e) => { console.warn('speech', e); return null; });
+      await api('POST', '/items/' + i.id + '/frames', { frames, transcript });
       if (!quiet) toast('Reading the video…');
       return true;
     } catch (e) { if (!quiet) toast('Couldn’t read the video: ' + e.message); return false; }
