@@ -854,28 +854,31 @@ async function applyAnalysis(id: string, raw: Item, opts: { forceFolder?: boolea
 }
 
 // --- Server-side analysis with the Claude API ------------------------------------
+// The API allows at most 16 nullable fields per schema, so text fields that may be unknown are plain strings
+// ("" = unknown; str() turns that into null). Only the big optional blocks stay nullable.
+const opt = () => z.string().describe("Leerer String, wenn unbekannt");
 const Extraction = z.object({
   title: z.string(),
   summary: z.string(),
   content_type: z.enum(["recipe", "places", "tips", "event", "other"]),
-  folder: z.string().nullable(),
+  folder: opt(),
   tags: z.array(z.string()),
   recipe: z.object({
-    servings: z.string().nullable(), total_time: z.string().nullable(), notes: z.string().nullable(), complete: z.boolean(),
-    ingredients: z.array(z.object({ quantity: z.string().nullable(), item: z.string(), group: z.string().nullable() })),
+    servings: opt(), total_time: opt(), notes: opt(), complete: z.boolean(),
+    ingredients: z.array(z.object({ quantity: opt(), item: z.string(), group: opt() })),
     steps: z.array(z.string()),
   }).nullable(),
-  places: z.array(z.object({ name: z.string(), city: z.string().nullable(), country: z.string().nullable(), area: z.string().nullable(), kind: z.string().nullable(), note: z.string().nullable() })),
+  places: z.array(z.object({ name: z.string(), city: opt(), country: opt(), area: opt(), kind: opt(), note: opt() })),
   tips: z.array(z.string()),
   chef: z.object({
     verdict: z.string(), refinement: z.enum(["raffiniert", "solide", "eher langweilig"]), difficulty: z.enum(["einfach", "mittel", "aufwendig"]),
-    active_time: z.string().nullable(), course: z.enum(COURSES), upgrades: z.array(z.string()),
+    active_time: opt(), course: z.enum(COURSES), upgrades: z.array(z.string()),
     local_seasonal: z.array(z.object({ ingredient: z.string(), suggestion: z.string() })),
     in_season_now: z.boolean(), season_note: z.string(),
-    prep_ahead: z.array(z.object({ what: z.string(), when: z.string(), how: z.string().nullable() })),
-    storage_safety: z.array(z.string()), leftovers: z.array(z.string()), warnings: z.array(z.string()), pairing: z.string().nullable(),
+    prep_ahead: z.array(z.object({ what: z.string(), when: z.string(), how: opt() })),
+    storage_safety: z.array(z.string()), leftovers: z.array(z.string()), warnings: z.array(z.string()), pairing: opt(),
   }).nullable(),
-  event: z.lazy(() => EventShape).nullable(),
+  event: z.lazy(() => EventShapeFlat).nullable(),
 });
 
 async function analyseWithClaudeApi(id: string) {
@@ -1173,6 +1176,10 @@ const EventShape = z.object({
   url: z.string().nullable(), recurring: z.string().nullable(), summary: z.string().nullable(),
 });
 const EventList = z.object({ events: z.array(EventShape) });
+const EventShapeFlat = z.object({
+  name: z.string(), kind: z.enum(EVENT_KINDS), starts: opt(), ends: opt(), date_text: opt(),
+  venue: opt(), address: opt(), city: opt(), price: opt(), url: opt(), recurring: opt(), summary: opt(),
+});
 
 const viennaDate = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Vienna" }).format(d); // YYYY-MM-DD
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
