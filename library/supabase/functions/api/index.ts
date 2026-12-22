@@ -155,7 +155,7 @@ const CHEF_LOCATION = Deno.env.get("CHEF_LOCATION") ?? "Wien (Österreich)";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "content-type, x-space-code, mcp-protocol-version, mcp-session-id",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 };
 
 function json(body: unknown, status = 200) {
@@ -239,6 +239,8 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
       const id = parts[1];
       if (req.method === "POST" && parts[2] === "reprocess") return json(await reprocess(id, body));
       if (req.method === "GET" && parts[2] === "media") return json(await itemMedia(id));
+      if (req.method === "GET" && parts[2] === "video") return await itemVideo(id);
+      if (req.method === "POST" && parts[2] === "frames") return json(await itemFrames(id, body));
       if (req.method === "PATCH") return json(await updateItem(id, body));
       if (req.method === "DELETE") return json(await deleteItem(id));
     }
@@ -717,7 +719,13 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
       if (cover_path) await db.storage.from(BUCKET).remove([cover_path]);
       cover_path = fresh;
     }
-    const hasText = !!caption || !!scraped.jsonLdRecipe;
+    // What is said in the video (speech-to-text), once per post – many recipes are only spoken.
+    let extra = scraped.jsonLdRecipe ? { ...(item.extra ?? {}), jsonld_recipe: scraped.jsonLdRecipe } : item.extra ?? null;
+    if (api?.video && !item.extra?.transcript && Deno.env.get("OPENAI_API_KEY")) {
+      const said = await transcribe(api.video).catch((e) => { console.warn("transcript", e instanceof Error ? e.message : e); return null; });
+      if (said) extra = { ...(extra ?? {}), transcript: said };
+    }
+    const hasText = !!caption || !!scraped.jsonLdRecipe || !!extra?.transcript;
     // Already analysed elsewhere (e.g. a prepared import): only the picture was missing.
     const done = !!item.content_type && !!item.summary;
     await db.from("items").update({
@@ -725,7 +733,7 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
       author: scraped.author ?? item.author,
       cover_path,
       title: item.title ?? scraped.title ?? null,
-      extra: scraped.jsonLdRecipe ? { ...(item.extra ?? {}), jsonld_recipe: scraped.jsonLdRecipe } : item.extra ?? null,
+      extra,
       status: done ? "ready" : hasText ? "waiting_ai" : "needs_caption",
       error: done ? item.error ?? null : hasText ? null : "Couldn't read the caption automatically. Paste it in to extract the recipe or tips.",
     }).eq("id", id);
@@ -745,7 +753,7 @@ const today = () => new Date().toLocaleDateString("de-AT", { timeZone: "Europe/V
 const RULES = `Regeln:
 - Arbeite nur mit dem gegebenen Text. Erfinde keine Orte oder Fakten; Zutaten, Mengen und Schritte ergänzt du nur nach der Rezept-Regel unten und kennzeichnest das.
 - Schreibe Titel, Zusammenfassung, Rezept, Tipps und Tags auf Deutsch. Rechne Mengen in metrische Einheiten um (g, ml, EL, TL, °C). Fehlt eine Menge, setze quantity auf null.
-- Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false. Ein Rezept hat aber immer eine Zutatenliste mit Mengen und nummerierbare Schritte: Fehlen sie im Text, ergänzt du sie als erfahrener Koch passend zum Gericht (realistische Mengen für die genannte oder 2 Portionen) und schreibst in notes klar: „Zutaten und Schritte stehen nicht im Beitrag – vom Küchenchef ergänzt.“ Was im Text steht, hat immer Vorrang.
+- Ist das Rezept nur angedeutet ("Rezept in der Bio", nur im Video gesprochen), übernimm was da ist und setze complete auf false. Ein Rezept hat aber immer eine Zutatenliste mit Mengen und nummerierbare Schritte: Fehlen sie im Text, ergänzt du sie als erfahrener Koch passend zum Gericht (realistische Mengen für die genannte oder 2 Portionen) und schreibst in notes klar: „Zutaten und Schritte stehen nicht im Beitrag – vom Küchenchef ergänzt.“ Was im Text, in der Abschrift des Videos oder auf den Standbildern steht, hat immer Vorrang – nimm dann in notes auf, woher das Rezept stammt (z. B. „aus dem Video“).
 - Wähle für folder den passendsten Ordner aus der Liste (den genauesten Unterordner) und schreib den Pfad exakt wie in der Liste. Passt keiner, leer lassen.
 - Bei Rezepten füllst du "chef" als persönlicher Küchenchef des Paares: ein Restaurantkoch, dessen Ideen in einer normalen Haushaltsküche machbar bleiben. Standards: raffiniert, nichts Langweiliges; lokale und saisonale Produkte, gern etwas premium; möglichst viel vorbereitbar. Zuhause kocht das Paar in ${CHEF_LOCATION}, es ist aber oft auf Reisen: nenne regionale Produkte von dort, außer der Beitrag oder die Notiz nennt einen anderen Ort – dann passend zu diesem. Sag ehrlich, wenn etwas zu aufwendig, nicht saisonal oder riskant ist, immer mit Alternative. Das Originalrezept bleibt unverändert, Ideen kommen nur in "chef".
 - Bei Orten (places) gibst du immer das Land an (country, auf Englisch wie die Länder-Ordner, z. B. „Japan“, „Austria“, „Spain“), wenn es aus dem Text oder der Stadt eindeutig hervorgeht.
@@ -760,6 +768,7 @@ function postText(item: Item, folders: Folder[], maxCaption: number) {
     item.note ? `Notiz des Paares: ${item.note}` : "",
     jsonld,
     `Text des Beitrags:\n${String(item.caption ?? "").slice(0, maxCaption)}`,
+    item.extra?.transcript ? `Im Video gesprochen (automatische Abschrift):\n${String(item.extra.transcript).slice(0, maxCaption)}` : "",
   ].filter(Boolean).join("\n");
 }
 
@@ -902,7 +911,7 @@ function readJson(t: string): Item | null {
   try { const v = JSON.parse(t.slice(a, b + 1)); return v && typeof v === "object" ? v as Item : null; } catch (_) { return null; }
 }
 
-async function analyseWithClaudeApi(id: string) {
+async function analyseWithClaudeApi(id: string, frames: string[] = []) {
   if (!anthropic) return;
   try {
     await checkBudget();
@@ -916,7 +925,12 @@ async function analyseWithClaudeApi(id: string) {
       // The schema is too large for constrained output (the API refuses its grammar), so it is described
       // in the prompt and the answer is read leniently (normalize() accepts missing or extra fields).
       output_config: { effort: "medium" },
-      messages: [{ role: "user", content: `Antworte ausschließlich mit einem JSON-Objekt mit deinen Werten (nicht mit dem Schema selbst, ohne Markdown-Codeblock). Es muss diesem JSON-Schema entsprechen; title und summary sind immer gefüllt:\n${EXTRACTION_SCHEMA_GET()}\n\nHeute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` }],
+      messages: [{ role: "user", content: [
+        // Stills from the video, in order: on-screen text, ingredients, steps.
+        ...frames.map((data) => ({ type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data } })),
+        { type: "text" as const, text: (frames.length ? `Oben: ${frames.length} Standbilder aus dem Video, in zeitlicher Reihenfolge. Lies eingeblendete Texte (Zutaten, Mengen, Temperaturen) und erkenne die Arbeitsschritte daraus.\n\n` : "")
+          + `Antworte ausschließlich mit einem JSON-Objekt mit deinen Werten (nicht mit dem Schema selbst, ohne Markdown-Codeblock). Es muss diesem JSON-Schema entsprechen; title und summary sind immer gefüllt:\n${EXTRACTION_SCHEMA_GET()}\n\nHeute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` },
+      ] }],
     });
     await track("analyse", response);
     if (response.stop_reason === "refusal") throw new Error("The AI declined to process this post.");
@@ -2001,6 +2015,47 @@ async function igPostByCode(u: string, code: string | null) {
     likes: num(m.like_count), comments: num(m.comments_count), pic: String(r.business_discovery?.profile_picture_url || "") || null,
     slides: kids.length > 1 ? kids.map((c) => c.media_type === "VIDEO" ? { img: null, video: c.media_url || null, poster: c.thumbnail_url || null } : { img: c.media_url || null, video: null, poster: null }) : null,
   };
+}
+
+/** Speech-to-text of a video (OpenAI's transcription API, at most 25 MB). */
+async function transcribe(videoUrl: string) {
+  const key = Deno.env.get("OPENAI_API_KEY");
+  if (!key) return null;
+  const v = await fetch(videoUrl);
+  if (!v.ok) throw new Error("video " + v.status);
+  const buf = await v.arrayBuffer();
+  if (buf.byteLength > 25 * 1024 * 1024) throw new Error("video too large to transcribe");
+  const form = new FormData();
+  form.append("file", new Blob([buf], { type: "video/mp4" }), "video.mp4");
+  form.append("model", Deno.env.get("TRANSCRIBE_MODEL") || "whisper-1");
+  const r = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { authorization: "Bearer " + key }, body: form });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error("transcription " + r.status + " " + String(out?.error?.message ?? "").slice(0, 160));
+  const text = String(out.text ?? "").trim();
+  return text ? text.slice(0, 20000) : null;
+}
+
+/** The video file of a saved post, passed through (the app reads stills from it; Instagram's file links have no CORS). */
+async function itemVideo(id: string) {
+  const { data: item } = await db.from("items").select("source,author,ig_code").eq("id", id).maybeSingle();
+  if (!item || item.source !== "instagram" || !item.author) return json({ error: "No video" }, 404);
+  const m = await igPostByCode(String(item.author).replace(/^@/, ""), item.ig_code).catch(() => null);
+  if (!m?.video) return json({ error: "No video" }, 404);
+  const v = await fetch(m.video);
+  if (!v.ok || !v.body) return json({ error: "Video not available" }, 502);
+  return new Response(v.body, { headers: { ...CORS, "content-type": v.headers.get("content-type") || "video/mp4", "cache-control": "no-store" } });
+}
+
+/** Stills the app took from the video: analyse again with them (and the transcript). */
+async function itemFrames(id: string, b: Item) {
+  const frames = arr(b.frames).map((f) => String(f).replace(/^data:image\/jpeg;base64,/, "")).filter((f) => /^[A-Za-z0-9+/=]+$/.test(f) && f.length < 700000).slice(0, 20);
+  if (!frames.length) throw new Error("No pictures from the video");
+  if (!anthropic) throw new Error("No Claude API key on the server (secret ANTHROPIC_API_KEY).");
+  const { data: item } = await db.from("items").select("extra").eq("id", id).maybeSingle();
+  if (!item) throw new Error("Not found");
+  await db.from("items").update({ status: "processing", error: null, extra: { ...(item.extra ?? {}), frames_at: new Date().toISOString(), frames: frames.length } }).eq("id", id);
+  runInBackground(analyseWithClaudeApi(id, frames));
+  return { ok: true, frames: frames.length };
 }
 
 /** Fresh picture/video links, likes and profile picture of a saved Instagram post (the file links expire, so they aren't stored). */

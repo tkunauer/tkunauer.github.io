@@ -725,3 +725,5 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 /* A saved Instagram post: the same card as in the feed */
 .detail-post .fp-card { box-shadow: none; }
 .detail-post .fp-text { -webkit-line-clamp: 12; }
+/* The hidden video the app reads stills from */
+.stills-video { position: fixed; left: -10px; top: -10px; width: 2px; height: 2px; opacity: 0; pointer-events: none; }

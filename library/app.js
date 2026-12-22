@@ -86,6 +86,62 @@
     const pos = (f, i) => { const j = order.indexOf(feedKey(f).toLowerCase()); return j < 0 ? order.length + i : j; };
     return feeds.map((f, i) => [f, pos(f, i)]).sort((a, b) => a[1] - b[1]).map(([f]) => f);
   }
+  // ---- Reading a video: the app takes stills from it (the server has too little computing time for that) ----
+  const STILLS_KEY = 'library-stills-tried';
+  let stillsBusy = false;
+  const stillsTried = () => store.get(STILLS_KEY, {});
+  function markStills(id) { const t = stillsTried(); t[id] = Date.now(); const ks = Object.keys(t).sort((a, b) => t[b] - t[a]); ks.slice(300).forEach((k) => delete t[k]); store.set(STILLS_KEY, t); }
+  const waitFor = (el, ev, ms) => new Promise((ok, fail) => { const tm = setTimeout(() => fail(new Error(ev + ' timeout')), ms); el.addEventListener(ev, () => { clearTimeout(tm); ok(); }, { once: true }); });
+  // Stills spread over the whole video, at most 768 px, as JPEG (base64 without the data: prefix).
+  async function videoStills(id, max = 16) {
+    const res = await fetch(apiBase() + '/items/' + id + '/video', { headers: { 'x-space-code': config.code } });
+    if (!res.ok) return null; // a photo, or an account the API can't read
+    const url = URL.createObjectURL(await res.blob());
+    const v = h('video', { class: 'stills-video', muted: true, playsinline: true, preload: 'auto' });
+    v.muted = true; v.src = url;
+    document.body.append(v); // Safari on the iPhone decodes reliably only while the video is in the page
+    try {
+      await waitFor(v, 'loadeddata', 30000);
+      const d = v.duration;
+      if (!isFinite(d) || d <= 0 || !v.videoWidth) return null;
+      const n = Math.max(4, Math.min(max, Math.round(d / 2.5)));
+      const k = Math.min(1, 768 / Math.max(v.videoWidth, v.videoHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+      const ctx = c.getContext('2d');
+      const out = [];
+      for (let j = 0; j < n; j++) {
+        v.currentTime = Math.min(d - 0.05, (j + 0.5) * d / n);
+        await waitFor(v, 'seeked', 8000);
+        ctx.drawImage(v, 0, 0, c.width, c.height);
+        out.push(c.toDataURL('image/jpeg', 0.72).split(',')[1]);
+      }
+      return out;
+    } finally { v.remove(); URL.revokeObjectURL(url); }
+  }
+  // Send the stills of one post; the server analyses it again with them (and with what is said in it).
+  async function readVideo(i, quiet) {
+    if (stillsBusy) return false;
+    stillsBusy = true;
+    try {
+      markStills(i.id);
+      const frames = await videoStills(i.id);
+      if (!frames || !frames.length) { if (!quiet) toast('No video to read for this post'); return false; }
+      await api('POST', '/items/' + i.id + '/frames', { frames });
+      if (!quiet) toast('Reading the video…');
+      return true;
+    } catch (e) { if (!quiet) toast('Couldn’t read the video: ' + e.message); return false; }
+    finally { stillsBusy = false; }
+  }
+  // New Instagram posts get their video read once, quietly, while the app is open.
+  async function readNewVideos() {
+    if (!inApp() || stillsBusy || isDemo()) return;
+    const tried = stillsTried();
+    const next = items.find((i) => i.source === 'instagram' && i.ig_code && i.status === 'ready' && !(i.extra && i.extra.frames_at) && !tried[i.id]
+      && Date.now() - Date.parse(i.created_at) < 14 * 86400000);
+    if (!next) return;
+    if (await readVideo(next, true)) { await new Promise((ok) => setTimeout(ok, 1500)); startPolling(); }
+  }
+
   async function refresh() {
     if (!config) return;
     try {
@@ -111,6 +167,7 @@
       if (route().kind === 'item' && document.querySelector('.sheet')) renderMain({ kind: 'home' });
       else render();
       schedulePoll();
+      setTimeout(() => readNewVideos().catch(() => {}), 2000);
     } catch (e) {
       toast(e.message === 'Failed to fetch' ? 'Offline – showing saved copy' : e.message);
     }
@@ -1848,6 +1905,14 @@
         } }, 'Analyse now')
         : askClaudeBtn('Analyse in Claude', 'Werte diesen Eintrag in unserer Library aus (id ' + i.id + '): sortieren, Rezept aufbereiten, Küchenchef-Auswertung.')));
     if (i.error) body.append(h('div', { class: 'notice' + (i.status === 'error' ? ' err' : ''), text: i.error }));
+    // Recipes are often only in the video: read its pictures (and what is said) once.
+    if (inApp() && i.source === 'instagram' && i.ig_code && !isBusy(i) && !isNew(i)) {
+      const done = i.extra && i.extra.frames_at;
+      body.append(h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn secondary small', type: 'button', text: done ? 'Read the video again' : 'Read the video too', onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true; b.textContent = 'Reading the video…';
+        if (await readVideo(i)) { await refresh(); startPolling(); openItem(i.id); } else { b.disabled = false; b.textContent = 'Read the video too'; }
+      } })));
+    }
     if (i.status === 'needs_caption' || i.status === 'error') body.append(captionPaster(i, true));
 
     if (i.event) body.append(eventPanel(i));
