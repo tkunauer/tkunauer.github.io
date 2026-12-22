@@ -712,3 +712,10 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 .maplibregl-popup-close-button { font-size: 20px; width: 28px; height: 28px; }
 .mk { cursor: pointer; }
 .me-dot { width: 16px; height: 16px; border-radius: 50%; background: #2563eb; border: 2px solid #fff; box-shadow: 0 0 0 6px rgba(37,99,235,.2); }
+/* Map: the Places/Crews switch (the generic .seg button size doesn't apply here) and the phone dropdowns */
+.seg .seg-btn { width: auto; height: auto; display: block; line-height: 1.3; }
+.chips.map-cities:has(.map-pick) { margin-top: 8px; display: block; }
+.pick.map-pick { padding: 8px 4px; min-height: 42px; }
+.map-picks { padding: 0 10px; margin-bottom: 12px; }
+.map-picks .pick.map-src { padding: 8px 4px; min-height: 42px; }
+.map-picks .pick + .pick { border-top: 1px solid var(--line); }

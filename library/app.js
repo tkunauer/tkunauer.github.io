@@ -77,13 +77,34 @@
   function saveCache() { store.set(CACHE_KEY, { folders, items, asks, ai: aiMode, space, taste, events: eventsData }); }
   function countIn(id) { const ids = descendantIds(id); return items.filter((i) => i.folder_id && ids.has(i.folder_id)).length; }
 
+  const FEED_ORDER_KEY = 'library-feed-order';
+  const feedKey = (f) => f.topic + '@' + (f.city || '');
+  // Sort feeds by the order kept on this device (feeds it doesn't know keep their place after).
+  function applyFeedOrder(feeds) {
+    const order = (store.get(FEED_ORDER_KEY, null) || []).map((k) => k.toLowerCase());
+    if (!order.length) return feeds;
+    const pos = (f, i) => { const j = order.indexOf(feedKey(f).toLowerCase()); return j < 0 ? order.length + i : j; };
+    return feeds.map((f, i) => [f, pos(f, i)]).sort((a, b) => a[1] - b[1]).map(([f]) => f);
+  }
   async function refresh() {
     if (!config) return;
     try {
       const data = await api('GET', '/library');
       folders = data.folders; items = data.items; asks = data.asks || []; aiMode = data.ai || aiMode; space = data.space || space;
       const [t, ev] = await Promise.all([api('GET', '/taste').catch(() => null), api('GET', '/events').catch(() => null)]);
-      if (t) taste = t;
+      if (t) {
+        taste = t;
+        // The order you arranged on this device wins; if the server lost it, send it again.
+        if (Array.isArray(t.feeds)) {
+          const mine = store.get(FEED_ORDER_KEY, null);
+          const fixed = applyFeedOrder(t.feeds);
+          const own = (fs) => fs.filter((f) => f.topic !== 'Events').map(feedKey).join('|');
+          if (mine && own(fixed) !== own(t.feeds)) {
+            taste = { ...t, feeds: fixed };
+            api('PUT', '/feeds/order', { order: fixed.map(feedKey) }).catch(() => {});
+          }
+        }
+      }
       if (ev) eventsData = ev;
       saveCache();
       // Don't rebuild an open post (it would jump back to the top); only refresh the list behind it.
@@ -992,6 +1013,7 @@
     };
   }
 
+  const isPhone = () => matchMedia('(max-width: 700px)').matches;
   const sameCity = (a, b) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
 
   // City chips: cities that have places or crews, plus home.
@@ -1005,6 +1027,14 @@
     (mapCrews || []).forEach((c) => bump(c.name, 0));
     bump(prefs.city || 'Wien', 0);
     const all = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    // On a phone: one dropdown instead of a row of chips.
+    if (isPhone()) {
+      if (!all.some(([c]) => sameCity(c, mapState.city))) all.unshift([mapState.city, 0]);
+      chipRow.append(h('label', { class: 'pick map-pick' }, h('span', { class: 'pick-ico', 'aria-hidden': 'true', text: '📍' }), h('span', { class: 'pick-label', text: 'City' }),
+        h('select', { onchange: (e) => go('#/map/' + encodeURIComponent(e.target.value)) },
+          all.map(([c, n]) => h('option', { value: c, selected: sameCity(c, mapState.city), text: c + (n ? ' · ' + n : '') })))));
+      return;
+    }
     const TOP = 8;
     const shown = mapState.allCities ? all : all.filter(([c], i) => i < TOP || sameCity(c, mapState.city));
     shown.forEach(([c, n]) => chipRow.append(
@@ -1071,7 +1101,15 @@
       const srcPick = h('label', { class: 'pick map-src' }, h('span', { class: 'pick-ico', 'aria-hidden': 'true', text: '🗂' }), h('span', { class: 'pick-label', text: 'Source' }),
         h('select', { onchange: (e) => { mapState.src = e.target.value; rerender(); } },
           MAP_SOURCES.map(([v, t]) => h('option', { value: v, selected: v === mapState.src, text: t + (v ? ' · ' + here.filter((p) => p.source === v).length : '') }))));
-      if (here.length) filters.append(catChips, srcPick);
+      // On a phone the categories are a dropdown too (one at a time).
+      const catPick = h('label', { class: 'pick map-pick' }, h('span', { class: 'pick-ico', 'aria-hidden': 'true', text: '🏷' }), h('span', { class: 'pick-label', text: 'Category' }),
+        h('select', { onchange: (e) => { mapState.cats.clear(); if (e.target.value) mapState.cats.add(e.target.value); rerender(); } },
+          h('option', { value: '', text: 'All · ' + here.filter(srcOk).length }),
+          MAP_CATS.filter(([k]) => catCount(k) || mapState.cats.has(k)).map(([k, label, emo]) => h('option', { value: k, selected: mapState.cats.size === 1 && mapState.cats.has(k), text: emo + ' ' + label + ' · ' + catCount(k) }))));
+      if (here.length) {
+        if (isPhone()) filters.append(h('div', { class: 'panel map-picks' }, catPick, srcPick));
+        else filters.append(catChips, srcPick);
+      }
 
       const shown = here.filter((p) => srcOk(p) && catOk(p));
       const placed = shown.filter((p) => p.lat != null && p.lng != null);
@@ -2458,7 +2496,9 @@
         if (feedArrange && feedOrderDirty) {
           feedOrderDirty = false;
           const order = ((taste && taste.feeds) || []).map(keyOf);
-          api('PUT', '/feeds/order', { order }).catch((e) => toast(/not found/i.test(e.message) ? 'Arranging needs the new server code – copy it again in Setup' : e.message));
+          store.set(FEED_ORDER_KEY, order);
+          api('PUT', '/feeds/order', { order }).then((res) => { if (Array.isArray(res)) { taste = { ...taste, feeds: applyFeedOrder(res) }; saveCache(); } toast('Order saved'); })
+            .catch((e) => toast(/not found/i.test(e.message) ? 'Arranging needs the new server code – copy it again in Setup' : e.message));
         }
         feedArrange = !feedArrange; render();
       } })));
