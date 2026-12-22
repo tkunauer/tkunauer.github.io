@@ -881,6 +881,15 @@ const Extraction = z.object({
   event: z.lazy(() => EventShapeFlat).nullable(),
 });
 
+let extractionSchema = "";
+const EXTRACTION_SCHEMA_GET = () => extractionSchema || (extractionSchema = JSON.stringify(z.toJSONSchema(Extraction)));
+/** The first JSON object in a text (also inside a ```json block). */
+function readJson(t: string): Item | null {
+  const a = t.indexOf("{"), b = t.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try { const v = JSON.parse(t.slice(a, b + 1)); return v && typeof v === "object" ? v as Item : null; } catch (_) { return null; }
+}
+
 async function analyseWithClaudeApi(id: string) {
   if (!anthropic) return;
   try {
@@ -888,18 +897,21 @@ async function analyseWithClaudeApi(id: string) {
     await db.from("items").update({ status: "processing" }).eq("id", id);
     const { data: item } = await db.from("items").select("*").eq("id", id).single();
     const folders = await allFolders();
-    const response = await anthropic.messages.parse({
+    const response = await anthropic.messages.create({
       model: MODEL,
       max_tokens: 16000,
       system: `Du ordnest gespeicherte Instagram-Beiträge und Webseiten für die private Library eines Paares.\n${RULES}`,
-      output_config: { effort: "medium", format: zodOutputFormat(Extraction) },
-      messages: [{ role: "user", content: `Heute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` }],
+      // The schema is too large for constrained output (the API refuses its grammar), so it is described
+      // in the prompt and the answer is read leniently (normalize() accepts missing or extra fields).
+      output_config: { effort: "medium" },
+      messages: [{ role: "user", content: `Antworte ausschließlich mit einem JSON-Objekt (ohne Markdown-Codeblock) nach diesem JSON-Schema:\n${EXTRACTION_SCHEMA_GET()}\n\nHeute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` }],
     });
     await track("analyse", response);
     if (response.stop_reason === "refusal") throw new Error("The AI declined to process this post.");
     if (response.stop_reason === "max_tokens") throw new Error("The post was too long to process.");
-    if (!response.parsed_output) throw new Error("Could not read the AI's answer.");
-    await applyAnalysis(id, response.parsed_output as Item);
+    const parsed = readJson(response.content.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join(""));
+    if (!parsed) throw new Error("Could not read the AI's answer.");
+    await applyAnalysis(id, parsed);
   } catch (e) {
     let msg = e instanceof Error ? e.message : String(e);
     if (e instanceof Anthropic.AuthenticationError) msg = "Claude API key is invalid.";
