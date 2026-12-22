@@ -719,3 +719,6 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 .map-picks { padding: 0 10px; margin-bottom: 12px; }
 .map-picks .pick.map-src { padding: 8px 4px; min-height: 42px; }
 .map-picks .pick + .pick { border-top: 1px solid var(--line); }
+/* Instagram's player cut to the video: its header (about 62px) and everything under the 4:5 video are hidden */
+.fp-igv { aspect-ratio: 4 / 5; overflow: hidden; background: #000; }
+.fp-igv iframe { position: absolute; left: -1px; top: -63px; width: calc(100% + 2px); height: calc(100% + 63px + 320px); border: 0; display: block; }

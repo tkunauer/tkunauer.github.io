@@ -2610,6 +2610,13 @@
     return img;
   }
   // Instagram's own player, for reels it doesn't hand out as a file (music rights) or whose link has run out.
+  // Reels Instagram doesn't hand out as a file (licensed music): its own player, cut down to just the video –
+  // no header, no like bar. It loads when it comes near the screen and starts with one tap (Instagram allows no autoplay there).
+  function igPlayer(x) {
+    return h('div', { class: 'fp-media fp-igv' },
+      h('iframe', { src: 'https://www.instagram.com/' + (x.reel ? 'reel' : 'p') + '/' + x.code + '/embed/', loading: 'lazy', scrolling: 'no',
+        allow: 'autoplay; encrypted-media; fullscreen; picture-in-picture', allowfullscreen: true, title: 'Reel by @' + x.u }));
+  }
   function embedPh(x, open) {
     if (!x.code) return h('a', { class: 'fp-media fp-ph', style: '--h:' + hueOf(x.u), href: open, target: '_blank', rel: 'noopener' },
       h('span', { class: 'fp-play', text: '▶' }), h('span', { class: 'fp-ph-text', text: 'Watch on Instagram' }));
@@ -2676,13 +2683,13 @@
     const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h ago' : Math.round(hh / 24) + (Math.round(hh / 24) === 1 ? ' day ago' : ' days ago'); };
     const open = igHref(x.permalink);
     // Videos and reels play right here (muted until you tap); a reel without a file plays in Instagram's own embed.
-    const fail = (box) => box.replaceWith(embedPh(x, open));
+    const fail = (box) => box.replaceWith(x.code ? igPlayer(x) : embedPh(x, open));
     const media = (x.slides && x.slides.length > 1) ? carousel(x.slides, open)
       : x.img
       ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
       : x.video
         ? autoVideo(x.video, x.poster, 'fp-media fp-vid', fail)
-        : embedPh(x, open);
+        : (x.code && (x.reel || x.poster)) ? igPlayer(x) : embedPh(x, open);
     const text = (x.text || '').trim();
     const cap = text ? h('p', { class: 'fp-text' }, h('a', { class: 'fp-cap-u', href: igProfile(x.u), target: '_blank', rel: 'noopener', text: x.u }), ' ', text) : null;
     const more = text.length > 220 ? h('button', { type: 'button', class: 'fp-more', text: 'more', onclick: (e) => { e.preventDefault(); e.stopPropagation(); cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
