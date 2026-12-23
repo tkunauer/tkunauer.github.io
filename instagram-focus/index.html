@@ -33,7 +33,7 @@
 <body>
 <main>
   <h1>Instagram Focus</h1>
-  <p class="lead">Open Instagram, search for what you need, save the good posts to Our Library with one tap, and leave. No feed, no Reels tab, no Explore, no Stories. An AI filter dims off-topic results. A daily time limit is optional.</p>
+  <p class="lead">Just the search: find what you need on Instagram, save the good posts to Our Library with one tap, and leave. No feed, no Reels tab, no Explore, no Stories. Your own feeds, events and creators live in Our Library. An AI filter dims off-topic results. A daily time limit is optional.</p>
   <p><a class="btn" href="instagram-focus.user.js">Install the script</a></p>
   <p class="muted">Install a userscript manager first (steps below), then tap this button.</p>
 
@@ -43,14 +43,12 @@
       <li>Keyword search, e.g. “Buenos Aires restaurants”</li>
       <li>Hashtags (<code>#asado</code>) and accounts (<code>@name</code>)</li>
       <li>Single posts and single reels, with a small <strong>＋ Save</strong> button in the bottom bar</li>
-      <li>A <strong>+</strong> on every result to save it straight to Our Library</li>
-      <li>Your favourite creators (learned from your old account) on the start screen, and a ★ on their posts in search results – those are never dimmed</li>
-      <li>Events on the start screen: quick searches for your city (food pop-ups, concerts, clubs), plus the event sources and hashtags you keep in the Library's Events section</li>
-      <li>Your current interests (“I’m getting into road cycling”) with ready-made searches, hashtags and creators on the start screen</li>
+      <li>A <strong>＋ Feed</strong> button on every profile: puts the account straight into one of your feeds in Our Library</li>
+      <li>A ★ on posts by your favourite creators in search results – those are never dimmed</li>
       <li>Tap any video to open it full screen in the iPhone’s own player – seek bar, skip, rotate</li>
       <li>Off-topic results (memes, ads, clickbait) dimmed by AI – tap “Show” to see them anyway</li>
       <li>Profiles and your saved collections</li>
-      <li>A start screen that looks like Instagram, with Instagram’s own menu bar still there – and back arrows that take you back to your search instead of the feed</li>
+      <li>A plain start screen with the search field, your recent searches and your quick searches – and back arrows that take you back to your search instead of the feed</li>
     </ul></div>
     <div class="card"><h3>Removed</h3><ul>
       <li>Home feed, Reels tab and swipe-to-next reels</li>
@@ -94,7 +92,12 @@
       <li>Open <code>tkunauer.github.io/library</code> on the computer and connect it (see below). Then ⚙︎ Settings → <strong>Connect Instagram Focus</strong>.</li>
       <li>Optional: in Chrome or Edge, click the install icon in the address bar on the library page – it then opens like an app from the Dock or taskbar.</li>
     </ol>
-    <p class="muted">On the computer it works the same: start screen with search, events and your creators, no feed, a ＋ Save button on every post. Keys in the library: <code>/</code> to search, <code>Esc</code> to close.</p>
+    <p class="muted">On the computer it works the same: start screen with the search, no feed, a ＋ Save button on every post. Keys in the library: <code>/</code> to search, <code>Esc</code> to close.</p>
+  </div>
+
+  <div class="card">
+    <h3>Update to a newer version</h3>
+    <p>Open this page in the browser where Focus is installed and tap <strong>Install the script</strong> again – on the iPhone then puzzle-piece icon → Userscripts → update or install. The version number is at the bottom of the Focus screen.</p>
   </div>
 
   <h2>The library on your computer</h2>
@@ -120,6 +123,7 @@
       <li>The daily limit is counted <strong>per browser</strong>. Your phone and your laptop each have their own limit.</li>
       <li>It works best with Instagram set to English, German or Spanish, since some buttons are recognised by their label.</li>
       <li>Instagram changes its website regularly. If something reappears, it’s usually a quick fix to the script.</li>
+      <li>You rarely need the Focus screen: type into “Search Instagram” in Our Library (Overview or Feeds) and the results open right on Instagram, with Focus active.</li>
       <li>If Instagram’s own search doesn’t find much, use “Search Instagram posts via Google instead” on the Focus screen. It often finds better reels for specific places.</li>
       <li>When you save from a post you’re looking at, the script passes on the caption and, where Instagram provides one, the video link – so recipes come out complete even when Instagram hides the caption from the library server. Nothing else from your account is read or sent.</li>
       <li>The AI filter uses your library’s Claude API key: about 0.01 cent per page of results. Turn it off under Settings on the Focus screen.</li>
