@@ -2015,6 +2015,9 @@ async function discover(u: string): Promise<{ name: string; posts: IgPost[]; las
 }
 
 /** One post of a professional account by its short code (among its last 50): full caption and media. */
+/** Profile pictures seen on the official API, also when the asked-for post was too old to be listed. */
+const igPics = new Map<string, string>();
+
 async function igPostByCode(u: string, code: string | null) {
   if (!code || !Deno.env.get("IG_TOKEN") || !USER_RE.test(u)) return null;
   const a = await igAccount();
@@ -2022,6 +2025,7 @@ async function igPostByCode(u: string, code: string | null) {
   const r = await graph(`/${a.id}?fields=${encodeURIComponent(fields)}`, a.token);
   // deno-lint-ignore no-explicit-any
   const m = (r.business_discovery?.media?.data ?? []).find((x: any) => codeOf(x.permalink || "") === code);
+  if (r.business_discovery?.profile_picture_url) igPics.set(u, String(r.business_discovery.profile_picture_url));
   if (!m) return null;
   const video = m.media_type === "VIDEO" ? (m.media_url || null) : null;
   const num = (v: unknown) => typeof v === "number" && v >= 0 ? v : null;
@@ -2133,10 +2137,40 @@ async function itemFrames(id: string, b: Item) {
 async function itemMedia(id: string) {
   const { data: item } = await db.from("items").select("source,author,ig_code").eq("id", id).maybeSingle();
   if (!item || item.source !== "instagram" || !item.author) return { found: false };
-  const m = await igPostByCode(String(item.author).replace(/^@/, ""), item.ig_code).catch(() => null);
-  if (!m) return { found: false };
-  const { caption: _c, ...rest } = m;
-  return { found: true, ...rest };
+  const u = String(item.author).replace(/^@/, "");
+  const m = await igPostByCode(u, item.ig_code).catch(() => null);
+  if (m) { const { caption: _c, ...rest } = m; return { found: true, ...rest }; }
+  // Older posts (the API lists only the latest 50) or private/personal accounts: Instagram's public embed page.
+  const e = item.ig_code ? await embedMedia(item.ig_code) : null;
+  const pic = igPics.get(u) ?? e?.pic ?? null;
+  if (!e || (!e.image && !e.video)) return { found: false, pic };
+  return { found: true, image: e.image, video: e.video, poster: e.video ? e.image : null, reel: !!e.video, likes: e.likes, comments: null, pic, slides: e.slides };
+}
+
+/** Picture, video, carousel and profile picture from the public embed page of a post. */
+async function embedMedia(code: string) {
+  try {
+    const html = await fetchText(`https://www.instagram.com/p/${code}/embed/captioned/`);
+    // Links sit in JSON that is escaped once or twice, or in plain HTML: undo every layer.
+    const clean = (raw: string) => {
+      let u = raw;
+      for (let k = 0; k < 4; k++) u = u.replace(/\\+u0026/g, "&").replace(/\\+\//g, "/").replace(/\\+u003[dD]/g, "=");
+      u = u.replace(/\\/g, "").replace(/&amp;/g, "&");
+      return /^https:\/\/[^\s"<>]+$/.test(u) ? u : null;
+    };
+    const all = (key: string) => [...html.matchAll(new RegExp(key + '\\\\*":\\\\*"(https?:.*?)\\\\*"', "g"))].map((x) => clean(x[1])).filter((x): x is string => !!x);
+    const video = all("video_url")[0] ?? clean(html.match(/<video[^>]+src="([^"]+)"/i)?.[1] ?? "") ?? null;
+    const shots = [...new Set(all("display_url"))];
+    const image = shots[0] ?? clean(html.match(/class="EmbeddedMediaImage"[^>]*src="([^"]+)"/i)?.[1] ?? html.match(/<img[^>]+src="([^"]+)"[^>]*class="EmbeddedMediaImage"/i)?.[1] ?? "") ?? null;
+    // Profile pictures live under /t51.2885-19/ on Instagram's image servers.
+    const pic = all("profile_pic_url")[0] ?? clean([...html.matchAll(/<img[^>]+src="([^"]+)"/gi)].map((x) => x[1]).find((x) => x.includes("t51.2885-19")) ?? "") ?? null;
+    const likes = Number(html.match(/edge_liked_by\\*":\\*\{\\*"count\\*":(\d+)/)?.[1] ?? NaN);
+    const slides = shots.length > 2 ? shots.slice(1).map((img) => ({ img, video: null, poster: null })) : null;
+    return { image, video, pic, slides, likes: Number.isFinite(likes) ? likes : null };
+  } catch (e) {
+    console.warn("embed media", e instanceof Error ? e.message : e);
+    return null;
+  }
 }
 
 /** Does the key itself still work? (a plain request for our own account) */

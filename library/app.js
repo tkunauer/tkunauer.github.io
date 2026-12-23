@@ -1917,8 +1917,8 @@
       // Fresh links from Instagram's API (professional accounts): the video plays here, likes and profile picture show.
       api('GET', '/items/' + i.id + '/media').then((m) => {
         if (!side.isConnected) return;
-        // Not a professional account: Instagram's own player, cut to the picture or video.
-        if (!m || !m.found) { show({ ...base, img: null, poster: base.img || 'x', reel: base.reel }); return; }
+        // Nothing from Instagram: keep our own picture (no Instagram frame); its player only when there is no picture at all.
+        if (!m || !m.found) { show(base.img ? { ...base, pic: (m && m.pic) || null } : { ...base, img: null, poster: 'x', reel: base.reel, pic: (m && m.pic) || null }); return; }
         show({ ...base, img: m.slides ? null : (m.video ? null : (m.image || base.img)), video: m.video || null, poster: m.poster || base.img,
           reel: base.reel || !!m.reel, pic: m.pic || null, likes: m.likes, comments: m.comments, slides: m.slides || undefined });
       }).catch(() => {});
