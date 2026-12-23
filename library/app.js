@@ -535,12 +535,21 @@
         h('div', { class: 'count', text: (f.parent_id ? pathLabel(f.parent_id) + ' · ' : '') + n + (n === 1 ? ' item' : ' items') })));
   }
 
-  function instagramButton() {
-    const chrome = isIOS && store.get(IG_BROWSER_KEY, 'safari') === 'chrome';
-    return h('a', { class: 'ig-launch', href: igHref('https://www.instagram.com/'), target: '_blank', rel: 'noopener' },
-      h('span', { class: 'ig-ico' }, line('focus')),
-      h('span', null, h('strong', { text: 'Instagram' }), h('small', { text: chrome ? 'Opens in Chrome – without Focus' : 'Search without the feed · Instagram Focus' })),
-      line('chevron', 'go'));
+  // Search Instagram from here: words, #hashtag or @account. The results open on Instagram, where Focus keeps the feed away.
+  function igFind(q) {
+    q = q.trim();
+    const path = q[0] === '#' ? 'explore/tags/' + encodeURIComponent(q.slice(1).replace(/\s+/g, '')) + '/'
+      : q[0] === '@' ? encodeURIComponent(q.slice(1).trim()) + '/' : 'explore/search/keyword/?q=' + encodeURIComponent(q);
+    return igHref('https://www.instagram.com/' + path);
+  }
+  function instagramSearch() {
+    const input = h('input', { type: 'search', placeholder: 'Search Instagram…', 'aria-label': 'Search Instagram', title: 'Words, #hashtag or @account', enterkeyhint: 'search', autocapitalize: 'off', autocomplete: 'off' });
+    return h('form', { class: 'ig-search', role: 'search', onsubmit: (e) => {
+      e.preventDefault();
+      if (!input.value.replace(/^\s*[#@]/, '').trim()) return input.focus();
+      const a = h('a', { href: igFind(input.value), target: '_blank', rel: 'noopener' });
+      document.body.append(a); a.click(); a.remove(); input.blur();
+    } }, line('focus'), input, h('button', { type: 'submit', text: 'Search' }));
   }
 
   // A topic on the overview, as a compact row: icon, name, its categories, how much is in it.
@@ -571,7 +580,7 @@
     list.append(h('div', { class: 'section-title' }, h('span', { text: 'Topics' }), h('button', { class: 'link-btn', text: '+ New topic', onclick: () => createFolder(null) })));
     list.append(h('div', { class: 'topics' }, topics().map(topicRow)));
 
-    list.append(instagramButton());
+    list.append(instagramSearch());
     if (inApp()) list.append(askBar());
     list.append(tasteStrip());
     list.append(h('div', { class: 'section-title' }, h('span', { text: 'Recently saved' }), items.length ? viewToggle(rerender) : null));
@@ -957,7 +966,7 @@
       h('label', { class: 'field', text: 'Event sources in ' + here + ' – clubs, venues, pop-ups you follow' }), sources,
       h('label', { class: 'field', text: 'Hashtags to check' }), tags,
       h('label', { class: 'field', text: 'Websites with calendars for ' + here + ' – read first by the event search' }), sites,
-      h('div', { class: 'hint', text: 'The event search checks these first. They also show up in Instagram Focus under “Events”.' }),
+      h('div', { class: 'hint', text: 'The event search checks these first.' }),
       h('div', { style: 'margin-top:14px' }, save));
     return h('details', { class: 'panel' }, h('summary', { text: 'Our event taste & sources' }), form);
   }
@@ -1666,9 +1675,9 @@
 
     list.append(h('div', { class: 'section-title' }, 'Find something new'));
     list.append(h('div', { class: 'panel', style: 'margin-top:0' },
-      h('p', { style: 'margin:0 0 12px', text: 'Look for Instagram posts and reels about “' + q + '” – with Instagram Focus there’s no feed, off-topic results are dimmed and every post has a + to save it here.' }),
+      h('p', { style: 'margin:0 0 12px', text: 'Look for Instagram posts and reels about “' + q + '” – with Instagram Focus there’s no feed, off-topic results are dimmed and every post you open has a Save button for this library.' }),
       h('div', { class: 'row' },
-        h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: igHref('https://www.instagram.com/explore/search/keyword/?q=' + encodeURIComponent(q)) }, 'Search on Instagram'),
+        h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: igFind(q) }, 'Search on Instagram'),
         h('a', { class: 'btn secondary', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent(q) }, 'Whole web'))));
     const favs = creatorsFor(q).slice(0, 8);
     if (favs.length) {
@@ -2171,7 +2180,7 @@
       h('header', { class: 'topbar' }, h('div', { class: 'topbar-row' }, h('h1', { text: 'Our Library' }))),
       h('main', null,
         h('p', { style: 'margin:4px 0 14px;color:var(--muted)', text: 'A calm, shared place for the recipes, travel tips and ideas you save – no feed, no reels rabbit hole.' }),
-        instagramButton(),
+        instagramSearch(),
         setupForm()));
   }
 
@@ -2539,7 +2548,7 @@
       ...body);
   }
 
-  /* Feeds: a creator list per topic (and city) – Instagram Focus shows their newest posts as one calm feed. */
+  /* Feeds: a creator list per topic (and city) – their newest posts as one calm feed, right here. */
   const usersText = (us) => (us || []).map((u) => '@' + u).join(' ');
   const splitUsers = (v) => v.split(/[\s,]+/).filter(Boolean);
   async function saveFeed(topic, city, users) {
@@ -2582,11 +2591,6 @@
         h('label', { class: 'field', text: 'Instagram accounts' }), users,
         h('div', { style: 'margin-top:12px' }, h('button', { class: 'btn', type: 'submit', text: 'Add feed' }))));
   }
-  // Posts can only be loaded inside Instagram (your login), so a feed opens in Instagram Focus – in Safari.
-  function focusFeedHref(f) {
-    return igHref('https://www.instagram.com/#igf-feed=' + encodeURIComponent(f.topic) + (f.city ? '&igf-city=' + encodeURIComponent(f.city) : '')
-      + '&igf-users=' + encodeURIComponent((f.users || []).slice(0, 120).join(',')), true);
-  }
   function feedTopicIcon(t) { const m = ICON_GUESS.find(([re]) => re.test(t)); return m ? m[1] : 'feed'; }
   let feedArrange = false, feedOrderDirty = false;
   const keyOf = (f) => f.topic + '@' + (f.city || '');
@@ -2611,6 +2615,7 @@
     box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
   }
   function renderFeeds(list) {
+    list.append(instagramSearch());
     const feeds = (taste && taste.feeds) || [];
     if (taste && !Array.isArray(taste.feeds)) {
       list.append(h('div', { class: 'empty' }, h('strong', { text: 'Server update needed' }),
@@ -2856,10 +2861,8 @@
     const topic = at >= 0 ? key.slice(0, at) : key, city = at >= 0 ? key.slice(at + 1) : '';
     const feeds = ((taste && taste.feeds) || []).filter((f) => f.topic === topic && (!city ? !f.city : String(f.city || '').toLowerCase() === city.toLowerCase()));
     const users = [...new Set(feeds.flatMap((f) => f.users))];
-    const f0 = { topic, city: city || null, users };
     list.append(h('div', { class: 'feed-head' },
-      h('a', { class: 'feed-back', href: '#/feeds', text: '‹ All feeds' }),
-      h('a', { class: 'feed-focus', href: focusFeedHref(f0), target: '_blank', rel: 'noopener', text: 'Open in Focus ↗' })));
+      h('a', { class: 'feed-back', href: '#/feeds', text: '‹ All feeds' })));
     const addBtn = h('button', { type: 'button', class: 'icon-btn feed-add-open', 'aria-label': 'Add an account', title: 'Add an account', 'aria-expanded': String(!users.length), onclick: () => showAdd(addForm.hidden) }, icon('plus'));
     list.append(h('div', { class: 'feed-title' }, h('span', { class: 'feed-ico' }, line(feedTopicIcon(topic))),
       h('span', null, h('strong', { text: topic }), h('small', { text: (city || 'Everywhere') + ' · ' + users.length + (users.length === 1 ? ' account' : ' accounts') })), addBtn));
