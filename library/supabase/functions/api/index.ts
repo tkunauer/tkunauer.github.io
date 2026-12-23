@@ -2092,7 +2092,11 @@ async function pendingVideos() {
   // Instagram posts of the last two weeks whose video hasn't been read yet (for the video reader on GitHub).
   const since = new Date(Date.now() - 14 * 86400000).toISOString();
   const { data } = await db.from("items").select("id,extra,status").eq("source", "instagram").gte("created_at", since).order("created_at", { ascending: false }).limit(60);
-  return { items: (data ?? []).filter((i) => !i.extra?.frames_at && !["pending", "gathering", "processing"].includes(i.status)).map((i) => i.id).slice(0, 10) };
+  // Older posts too (e.g. imported ones), but only recipes whose caption left something out – the video may say it.
+  const { data: older } = await db.from("items").select("id,extra,status").eq("source", "instagram").lt("created_at", since)
+    .eq("content_type", "recipe").eq("recipe->>complete", "false").is("extra->>frames_at", null).order("created_at", { ascending: false }).limit(60);
+  const open = (i: Item) => !i.extra?.frames_at && !["pending", "gathering", "processing"].includes(i.status);
+  return { items: [...(data ?? []).filter(open), ...(older ?? []).filter(open)].map((i) => i.id).slice(0, 10) };
 }
 
 async function itemFrames(id: string, b: Item) {
