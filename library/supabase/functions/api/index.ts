@@ -2054,10 +2054,14 @@ async function transcribe(videoUrl: string) {
 async function embedVideo(code: string) {
   try {
     const html = await fetchText(`https://www.instagram.com/p/${code}/embed/captioned/`);
-    const esc = html.match(/\\"video_url\\":\\"(.*?)\\"/)?.[1];
-    if (esc) return JSON.parse(`"${esc.replace(/\\\\/g, "\\")}"`) as string;
-    const plain = html.match(/"video_url":"(.*?)"/)?.[1];
-    if (plain) return JSON.parse(`"${plain}"`) as string;
+    // The link sits in JSON that is escaped once or twice: undo every layer.
+    const raw = html.match(/video_url\\*":\\*"(https?:.*?)\\*"/)?.[1];
+    if (raw) {
+      let u = raw;
+      for (let k = 0; k < 4; k++) u = u.replace(/\\+u0026/g, "&").replace(/\\+\//g, "/").replace(/\\+u003[dD]/g, "=");
+      u = u.replace(/\\/g, "").replace(/&amp;/g, "&");
+      return /^https:\/\/[^\s"<>]+$/.test(u) ? u : null;
+    }
     return html.match(/<video[^>]+src="([^"]+)"/i)?.[1]?.replace(/&amp;/g, "&") ?? null;
   } catch (e) {
     console.warn("embed video", e instanceof Error ? e.message : e);
@@ -2073,8 +2077,11 @@ async function itemVideo(id: string) {
   const link = m?.video || await embedVideo(item.ig_code);
   console.log("video source", m?.video ? "api" : link ? "embed" : "none");
   if (!link) return json({ error: "No video" }, 404);
-  const v = await fetch(link, { headers: { "user-agent": UA } });
-  if (!v.ok || !v.body) return json({ error: "Video not available" }, 502);
+  const v = await fetch(link, { headers: { "user-agent": UA, referer: "https://www.instagram.com/" } });
+  if (!v.ok || !v.body) {
+    console.warn("video fetch", v.status, new URL(link).host, link.length);
+    return json({ error: "Video not available" }, 502);
+  }
   return new Response(v.body, { headers: { ...CORS, "content-type": v.headers.get("content-type") || "video/mp4", "cache-control": "no-store" } });
 }
 
