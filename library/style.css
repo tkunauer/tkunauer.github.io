@@ -688,7 +688,10 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 .fp-ava.pic, .rl-ava.pic { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--line); }
 .fp-vid { cursor: pointer; }
 .fp-vid video { aspect-ratio: 4 / 5; max-height: 78vh; object-fit: cover; }
-.fp-snd { position: absolute; right: 10px; bottom: 10px; width: 30px; height: 30px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; display: grid; place-items: center; pointer-events: none; }
+.fp-snd { position: absolute; right: 10px; bottom: 10px; width: 34px; height: 34px; border-radius: 50%; border: 0; padding: 0; background: rgba(0,0,0,.6); color: #fff; display: grid; place-items: center; cursor: pointer; z-index: 2; }
+.fp-paused { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; background: rgba(0,0,0,.45); color: #fff; display: grid; place-items: center; opacity: 0; transition: opacity .15s; pointer-events: none; }
+.fp-paused svg { width: 30px; height: 30px; margin-left: 3px; }
+.held .fp-paused { opacity: 1; }
 .fp-snd svg { width: 16px; height: 16px; }
 .fp-svid { position: relative; display: block; width: 100%; cursor: pointer; }
 .fp-svid-off { display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 5; color: #fff; font-weight: 600; text-decoration: none; }

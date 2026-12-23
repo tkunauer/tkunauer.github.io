@@ -1946,7 +1946,9 @@
         if (!side.isConnected) return;
         // Nothing from Instagram: keep our own picture (no Instagram frame); its player only when there is no picture at all.
         // A carousel we couldn't read picture by picture also uses Instagram's player, so it can still be swiped.
-        if (!m || !m.found) { show(base.img && m && 'carousel' in m && !m.carousel ? { ...base, pic: (m && m.pic) || null } : { ...base, img: null, poster: base.img || 'x', reel: base.reel, pic: (m && m.pic) || null }); return; }
+        // A reel Instagram hands out no file for (often licensed music): its own player, so it still plays.
+        if (m && m.found && !m.video && (base.reel || m.reel) && !m.slides) { show({ ...base, img: null, poster: base.img || 'x', reel: true, pic: m.pic || null, likes: m.likes, comments: m.comments }); return; }
+        if (!m || !m.found) { show(base.img && !base.reel && m && 'carousel' in m && !m.carousel ? { ...base, pic: (m && m.pic) || null } : { ...base, img: null, poster: base.img || 'x', reel: base.reel, pic: (m && m.pic) || null }); return; }
         show({ ...base, img: m.slides ? null : (m.video ? null : (m.image || base.img)), video: m.video || null, poster: m.poster || base.img,
           reel: base.reel || !!m.reel, pic: m.pic || null, likes: m.likes, comments: m.comments, slides: m.slides || undefined });
       }).catch(() => {});
@@ -2729,24 +2731,37 @@
   const autoIO = 'IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
     const v = e.target;
     if (!v.isConnected) { autoIO.unobserve(v); autoVids.delete(v); v.pause(); return; }
-    if (e.isIntersecting && e.intersectionRatio >= 0.6 && !reelsOpen) playV(v, feedSound); else if (!v.paused) v.pause();
+    // A video you paused yourself stays paused until you tap it again.
+    if (e.isIntersecting && e.intersectionRatio >= 0.6 && !reelsOpen && !v.dataset.held) playV(v, feedSound); else if (!v.paused) v.pause();
   }), { threshold: [0, 0.6] }) : null;
   // Leaving the page: stop what's still playing.
   window.addEventListener('hashchange', () => setTimeout(() => autoVids.forEach((v) => { if (!v.isConnected) { v.pause(); autoIO && autoIO.unobserve(v); autoVids.delete(v); } }), 0));
   function autoVideo(src, poster, cls, onFail) {
     const v = h('video', { class: 'fp-auto', src, poster: poster || undefined, muted: true, loop: true, playsinline: true, 'webkit-playsinline': true, preload: 'metadata', referrerpolicy: 'no-referrer' });
     v.muted = true; v.defaultMuted = true;
-    const snd = h('span', { class: 'fp-snd', 'aria-hidden': 'true' });
+    // Tap the speaker for sound on/off; tap the video itself to pause and tap again to go on.
+    const snd = h('button', { type: 'button', class: 'fp-snd', 'aria-label': 'Sound on or off' });
+    const paused = h('span', { class: 'fp-paused', 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>' });
     const sync = () => { snd.innerHTML = v.muted ? SND_OFF : SND_ON; };
     sync();
     v.addEventListener('volumechange', sync);
-    const box = h('span', { class: cls, role: 'button', tabindex: '0', 'aria-label': 'Sound on or off' }, v, snd);
-    box.addEventListener('click', (e) => {
+    const showState = () => box.classList.toggle('held', !!v.dataset.held);
+    snd.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
       feedSound = v.muted;
       autoVids.forEach((o) => { if (o !== v) o.muted = true; });
+      delete v.dataset.held; showState();
       playV(v, feedSound);
     });
+    const box = h('span', { class: cls, role: 'button', tabindex: '0', 'aria-label': 'Pause or play' }, v, paused, snd);
+    const toggle = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (v.paused) { delete v.dataset.held; autoVids.forEach((o) => { if (o !== v && !o.paused) o.pause(); }); playV(v, feedSound); }
+      else { v.dataset.held = '1'; v.pause(); }
+      showState();
+    };
+    box.addEventListener('click', toggle);
+    box.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') toggle(e); });
     v.addEventListener('error', () => { autoIO && autoIO.unobserve(v); autoVids.delete(v); if (onFail) onFail(box); }, { once: true });
     autoVids.add(v);
     if (autoIO) autoIO.observe(v); else v.controls = true;
