@@ -42,13 +42,28 @@ img { display: block; max-width: 100%; }
   place-items: center; cursor: pointer; flex: none; font-size: 18px; line-height: 1;
 }
 .icon-btn svg { width: 20px; height: 20px; }
-.search { margin-top: 10px; position: relative; }
-.search input {
-  width: 100%; border: 1px solid var(--line); background: var(--surface); border-radius: 12px;
-  padding: 10px 12px 10px 38px; outline: none; -webkit-appearance: none; appearance: none;
+/* One search field; a small switch picks where it searches (library, assistant, Instagram). */
+.search { margin-top: 10px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 4px; }
+.search:focus-within { border-color: var(--accent); }
+.search[data-mode="ask"]:focus-within { border-color: #c96442; }
+.search-field { position: relative; flex: 1 1 260px; min-width: 0; }
+.search-field input {
+  width: 100%; border: 0; background: transparent; border-radius: 10px;
+  padding: 8px 10px 8px 34px; outline: none; -webkit-appearance: none; appearance: none; font-size: 16px; color: var(--text);
 }
-.search input:focus { border-color: var(--accent); }
-.search svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: var(--muted); }
+.search-field svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: var(--muted); pointer-events: none; }
+.search-modes { display: flex; gap: 2px; background: var(--surface-2); border-radius: 10px; padding: 3px; flex: none; }
+.search-modes button { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--muted);
+  padding: 6px 11px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+.search-modes button:hover { color: var(--text); }
+.search-modes button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
+.search-modes .sm-ask.on { color: #c96442; }
+@media (max-width: 560px) {
+  .search-field { flex-basis: 100%; }
+  .search-modes { flex: 1; } .search-modes button { flex: 1; }
+}
+
 
 /* ---------- content ---------- */
 main { max-width: 960px; margin: 0 auto; padding: 16px 16px 120px; }

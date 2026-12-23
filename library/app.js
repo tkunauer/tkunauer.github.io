@@ -351,6 +351,8 @@
    * ================================================================ */
   const app = document.getElementById('app');
   let query = '';
+  // One search field for three things: the library (filters as you type), the assistant and Instagram (on Enter).
+  let searchMode = 'lib', searchDraft = '';
 
   function render() {
     if (!config) return renderSetup();
@@ -490,8 +492,35 @@
     const isEvents = r.kind === 'events' || isEventsTopic(top);
     const title = isMap ? 'Map' : isEvents ? 'Events' : isPlaces ? 'Places' : isFeeds ? 'Feeds' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
     const titleIcon = isMap ? 'pin' : isFeeds ? 'feed' : isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox ? 'inbox' : null;
-    const searchInput = h('input', { type: 'search', placeholder: isPlaces ? 'Search places…' : top && !isEvents ? 'Search in ' + top.name + '…' : 'Search your library…', value: query, 'aria-label': 'Search your library', enterkeyhint: 'search' });
-    searchInput.addEventListener('input', () => { query = searchInput.value; renderList(); });
+    const libHint = isPlaces ? 'Search places…' : top && !isEvents ? 'Search in ' + top.name + '…' : 'Search your library…';
+    if (searchMode === 'ask' && !inApp()) searchMode = 'lib';
+    const modes = [['lib', 'Library'], inApp() ? ['ask', 'Ask AI'] : null, ['ig', 'Instagram']].filter(Boolean);
+    const hints = { lib: libHint, ask: 'Ask anything… e.g. “What can we cook with carrots?”', ig: 'Search Instagram: words, #hashtag or @account' };
+    const searchInput = h('input', { type: 'search', value: searchMode === 'lib' ? query : searchDraft, enterkeyhint: searchMode === 'lib' ? 'search' : searchMode === 'ask' ? 'send' : 'go', autocomplete: 'off' });
+    const modeBtns = modes.map(([m, label]) => h('button', { type: 'button', class: 'sm-' + m, 'data-mode': m, text: label, onclick: () => setMode(m) }));
+    const setLook = () => {
+      searchInput.placeholder = hints[searchMode]; searchInput.setAttribute('aria-label', hints[searchMode]);
+      searchInput.enterKeyHint = searchMode === 'lib' ? 'search' : searchMode === 'ask' ? 'send' : 'go';
+      searchInput.autocapitalize = searchMode === 'ig' ? 'off' : 'sentences';
+      modeBtns.forEach((b) => { const on = b.dataset.mode === searchMode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+      searchForm.dataset.mode = searchMode;
+    };
+    function setMode(m) {
+      const v = searchInput.value;
+      searchMode = m;
+      if (m === 'lib') { query = v; searchDraft = ''; } else { searchDraft = v; if (query) { query = ''; } }
+      setLook(); renderList(); searchInput.focus();
+    }
+    searchInput.addEventListener('input', () => { if (searchMode === 'lib') { query = searchInput.value; renderList(); } else searchDraft = searchInput.value; });
+    const searchForm = h('form', { class: 'search', role: 'search', onsubmit: (e) => {
+      e.preventDefault();
+      const v = searchInput.value.trim();
+      if (searchMode === 'lib') return searchInput.blur();
+      if (!v.replace(/^[#@]/, '').trim()) return searchInput.focus();
+      if (searchMode === 'ask') { openAsk(v); searchDraft = ''; searchInput.value = ''; return; }
+      const a = h('a', { href: igFind(v), target: '_blank', rel: 'noopener' }); document.body.append(a); a.click(); a.remove(); searchInput.blur();
+    } }, h('div', { class: 'search-field' }, icon('search'), searchInput), h('div', { class: 'search-modes', role: 'group', 'aria-label': 'Search in' }, modeBtns));
+    setLook();
 
     const header = h('header', { class: 'topbar' },
       h('div', { class: 'topbar-row' },
@@ -500,7 +529,7 @@
         folder && !isEventsTopic(folder) ? h('button', { class: 'icon-btn', 'aria-label': 'Options for ' + folder.name, onclick: () => folderMenu(folder) }, icon('more')) : null,
         inApp() ? h('button', { class: 'icon-btn', 'aria-label': 'Ask the assistant', onclick: () => openAsk() }, icon('ask')) : null,
         h('button', { class: 'icon-btn', 'aria-label': 'Settings', onclick: openSettings }, icon('gear'))),
-      isFeeds || isMap ? null : h('div', { class: 'search' }, icon('search'), searchInput));
+      isFeeds || isMap ? null : searchForm);
 
     const onPath = new Set(folder ? pathOf(folder.id).map((f) => f.id) : isPlaces && top ? [top.id] : []);
     const active = isMap ? 'map' : isFeeds ? 'feeds' : isEvents ? 'events' : isTaste ? 'taste' : isInbox ? 'inbox' : folder ? folder.id : isPlaces && top ? top.id : 'home';
@@ -580,8 +609,6 @@
     list.append(h('div', { class: 'section-title' }, h('span', { text: 'Topics' }), h('button', { class: 'link-btn', text: '+ New topic', onclick: () => createFolder(null) })));
     list.append(h('div', { class: 'topics' }, topics().map(topicRow)));
 
-    list.append(instagramSearch());
-    if (inApp()) list.append(askBar());
     list.append(tasteStrip());
     list.append(h('div', { class: 'section-title' }, h('span', { text: 'Recently saved' }), items.length ? viewToggle(rerender) : null));
     if (!items.length) {
@@ -2468,9 +2495,8 @@
       wrap.append(h('div', { class: 'section-title row-title' }, h('span', { text: 'Our interests' }), h('a', { href: '#/taste', class: 'linkish', text: 'Add' })));
       wrap.append(h('div', { class: 'chips scroll' }, ints.map((i) => h('a', { class: 'chip pinned', href: '#/taste', text: i.name }))));
     }
-    wrap.append(h('div', { class: 'section-title row-title' }, h('span', { text: 'Your creators' }), h('a', { href: '#/taste', class: 'linkish', text: top.length ? 'See all' : 'Set up' })));
-    if (top.length) wrap.append(h('div', { class: 'chips scroll' }, top.map(creatorChip)));
-    else wrap.append(h('p', { class: 'hint', style: 'margin:0' }, 'Import your old Instagram account and the app learns which creators and topics you like. ', h('a', { href: '#/taste', text: 'How it works' })));
+    // Creators live under “What we like”; here only a nudge while there are none yet.
+    if (!top.length) wrap.append(h('p', { class: 'hint', style: 'margin:0' }, 'Import your old Instagram account and the app learns which creators and topics you like. ', h('a', { href: '#/taste', text: 'How it works' })));
     return wrap;
   }
   function reasons(c) {
