@@ -162,11 +162,22 @@
     } catch (e) { if (!quiet) toast('Couldn’t read the video: ' + e.message); return false; }
     finally { stillsBusy = false; }
   }
+  // Saved posts are analysed right away on the server; if that didn't happen (busy, error), the app starts it once.
+  const kicked = new Set();
+  async function analyseWaiting() {
+    const stuck = items.filter((i) => (i.status === 'waiting_ai' || i.status === 'needs_caption' || i.status === 'error') && !kicked.has(i.id)
+      && Date.now() - Date.parse(i.created_at) < 14 * 86400000 && Date.now() - Date.parse(i.created_at) > 90000).slice(0, 3);
+    if (!stuck.length) return false;
+    for (const i of stuck) { kicked.add(i.id); await api('POST', '/items/' + i.id + '/reprocess', {}).catch(() => {}); }
+    startPolling();
+    return true;
+  }
   // New Instagram posts get their video read once, quietly, while the app is open.
   async function readNewVideos() {
     if (!inApp() || stillsBusy || isDemo()) return;
+    if (await analyseWaiting()) return;
     const tried = stillsTried();
-    const next = items.find((i) => i.source === 'instagram' && i.ig_code && (i.status === 'ready' || i.status === 'waiting_ai') && !(i.extra && i.extra.frames_at) && !tried[i.id]
+    const next = items.find((i) => i.source === 'instagram' && i.ig_code && i.status === 'ready' && !(i.extra && i.extra.frames_at) && !tried[i.id]
       && Date.now() - Date.parse(i.created_at) < 14 * 86400000);
     if (!next) return;
     if (await readVideo(next, true)) { await new Promise((ok) => setTimeout(ok, 1500)); startPolling(); }

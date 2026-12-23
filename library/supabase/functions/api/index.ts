@@ -725,7 +725,8 @@ async function gather(id: string, pastedCaption: string | null): Promise<boolean
       const said = await transcribe(api.video).catch((e) => { console.warn("transcript", e instanceof Error ? e.message : e); return null; });
       if (said) extra = { ...(extra ?? {}), transcript: said };
     }
-    const hasText = !!caption || !!scraped.jsonLdRecipe || !!extra?.transcript;
+    // An Instagram post is analysed even without words: Claude also sees the picture.
+    const hasText = !!caption || !!scraped.jsonLdRecipe || !!extra?.transcript || (item.source === "instagram" && !!cover_path);
     // Already analysed elsewhere (e.g. a prepared import): only the picture was missing.
     const done = !!item.content_type && !!item.summary;
     await db.from("items").update({
@@ -911,6 +912,12 @@ function readJson(t: string): Item | null {
   try { const v = JSON.parse(t.slice(a, b + 1)); return v && typeof v === "object" ? v as Item : null; } catch (_) { return null; }
 }
 
+function b64(bytes: Uint8Array) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
 async function analyseWithClaudeApi(id: string, frames: string[] = []) {
   if (!anthropic) return;
   try {
@@ -918,6 +925,11 @@ async function analyseWithClaudeApi(id: string, frames: string[] = []) {
     await db.from("items").update({ status: "processing" }).eq("id", id);
     const { data: item } = await db.from("items").select("*").eq("id", id).single();
     const folders = await allFolders();
+    // Without stills from the video, Claude at least sees the cover picture.
+    if (!frames.length && item?.cover_path) {
+      const { data: pic } = await db.storage.from(BUCKET).download(item.cover_path);
+      if (pic && pic.size < 4_000_000 && /jpe?g/i.test(pic.type || item.cover_path)) frames = [b64(new Uint8Array(await pic.arrayBuffer()))];
+    }
     const response = await anthropic.messages.create({
       model: MODEL,
       max_tokens: 16000,
@@ -928,7 +940,7 @@ async function analyseWithClaudeApi(id: string, frames: string[] = []) {
       messages: [{ role: "user", content: [
         // Stills from the video, in order: on-screen text, ingredients, steps.
         ...frames.map((data) => ({ type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data } })),
-        { type: "text" as const, text: (frames.length ? `Oben: ${frames.length} Standbilder aus dem Video, in zeitlicher Reihenfolge. Lies eingeblendete Texte (Zutaten, Mengen, Temperaturen) und erkenne die Arbeitsschritte daraus.\n\n` : "")
+        { type: "text" as const, text: (frames.length === 1 ? "Oben: das Titelbild des Beitrags.\n\n" : frames.length ? `Oben: ${frames.length} Standbilder aus dem Video, in zeitlicher Reihenfolge. Lies eingeblendete Texte (Zutaten, Mengen, Temperaturen) und erkenne die Arbeitsschritte daraus.\n\n` : "")
           + `Antworte ausschließlich mit einem JSON-Objekt mit deinen Werten (nicht mit dem Schema selbst, ohne Markdown-Codeblock). Es muss diesem JSON-Schema entsprechen; title und summary sind immer gefüllt:\n${EXTRACTION_SCHEMA_GET()}\n\nHeute: ${today()}\n\nOrdner:\n${folderList(folders) || "(noch keine)"}\n\nBeitrag:\n${postText(item!, folders, 15000)}` },
       ] }],
     });
