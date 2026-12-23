@@ -513,7 +513,7 @@ type ImportEntry = {
   url?: string; collection?: string | null; caption?: string | null; author?: string | null;
   // Prepared import (analysed beforehand): folder path and the short analysis.
   folder?: string | null; saved_at?: string | null; title?: string | null; summary?: string | null;
-  content_type?: string | null; tags?: unknown; tips?: unknown; places?: unknown;
+  content_type?: string | null; tags?: unknown; tips?: unknown; places?: unknown; recipe?: unknown; chef?: unknown;
 };
 async function importEntries(b: { entries?: ImportEntry[] }) {
   const entries = (b.entries ?? []).slice(0, 500);
@@ -545,9 +545,11 @@ async function importEntries(b: { entries?: ImportEntry[] }) {
     const saved = str(e.saved_at, 40);
     if (saved && !Number.isNaN(Date.parse(saved))) row.created_at = new Date(saved).toISOString();
     // Already analysed: keep it; fetching the picture later marks it ready without the AI.
-    const prepared = str(e.summary, 600) ? normalize({ title: e.title, summary: e.summary, content_type: e.content_type, tags: e.tags, tips: e.tips, places: e.places }) : null;
-    if (prepared && prepared.content_type !== "recipe") {
-      Object.assign(row, { title: prepared.title, summary: prepared.summary, content_type: prepared.content_type, tags: prepared.tags, tips: prepared.tips, places: prepared.places });
+    const prepared = str(e.summary, 600) ? normalize({ title: e.title, summary: e.summary, content_type: e.content_type, tags: e.tags, tips: e.tips, places: e.places, recipe: e.recipe, chef: e.chef }) : null;
+    // Recipes count as analysed only with ingredients and steps (those without go to the AI).
+    if (prepared && (prepared.content_type !== "recipe" || (prepared.recipe?.ingredients.length && prepared.recipe.steps.length))) {
+      Object.assign(row, { title: prepared.title, summary: prepared.summary, content_type: prepared.content_type, tags: prepared.tags, tips: prepared.tips, places: prepared.places,
+        ...(prepared.recipe ? { recipe: prepared.recipe, chef: prepared.chef } : {}) });
     }
     rows.push(row);
   }
