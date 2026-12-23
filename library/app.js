@@ -2851,7 +2851,6 @@
 
   // Read a feed right here: the server fetches the newest posts through Instagram's official API.
   const FEED_CACHE_KEY = 'library-feeds-kept';
-  const agoShort = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
   function renderFeedRead(list, key) {
     const at = key.lastIndexOf('@');
     const topic = at >= 0 ? key.slice(0, at) : key, city = at >= 0 ? key.slice(at + 1) : '';
@@ -2861,9 +2860,10 @@
     list.append(h('div', { class: 'feed-head' },
       h('a', { class: 'feed-back', href: '#/feeds', text: '‹ All feeds' }),
       h('a', { class: 'feed-focus', href: focusFeedHref(f0), target: '_blank', rel: 'noopener', text: 'Open in Focus ↗' })));
+    const addBtn = h('button', { type: 'button', class: 'icon-btn feed-add-open', 'aria-label': 'Add an account', title: 'Add an account', 'aria-expanded': String(!users.length), onclick: () => showAdd(addForm.hidden) }, icon('plus'));
     list.append(h('div', { class: 'feed-title' }, h('span', { class: 'feed-ico' }, line(feedTopicIcon(topic))),
-      h('span', null, h('strong', { text: topic }), h('small', { text: (city || 'Everywhere') + ' · ' + users.length + (users.length === 1 ? ' account' : ' accounts') }))));
-    // Change the list right here: ✕ on a post takes its account out, the field adds one.
+      h('span', null, h('strong', { text: topic }), h('small', { text: (city || 'Everywhere') + ' · ' + users.length + (users.length === 1 ? ' account' : ' accounts') })), addBtn));
+    // Change the list right here: ✕ on a post takes its account out, the ＋ next to the title opens a field to add one.
     const editUser = async (u, add) => {
       const mine = ((taste && taste.feeds) || []).filter((f) => f.topic === topic && (!city ? !f.city : String(f.city || '').toLowerCase() === city.toLowerCase()));
       let res = null;
@@ -2873,13 +2873,17 @@
       toast(add ? '@' + u + ' added' : '@' + u + ' removed');
       render();
     };
-    const addIn = h('input', { type: 'text', placeholder: 'Add an account, e.g. @doenerveltliner', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
-    list.append(h('form', { class: 'feed-add', onsubmit: async (e) => {
+    const addIn = h('input', { type: 'text', placeholder: '@account', 'aria-label': 'Instagram account to add', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+    const addForm = h('form', { class: 'feed-add', onkeydown: (e) => { if (e.key === 'Escape') { showAdd(false); addBtn.focus(); } }, onsubmit: async (e) => {
       e.preventDefault();
       const u = addIn.value.trim().toLowerCase().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//, '').replace(/\/.*$/, '');
       if (!/^[a-z0-9._]{1,30}$/.test(u)) return toast('That isn’t an Instagram name');
       try { await editUser(u, true); } catch (err) { toast(err.message); }
-    } }, addIn, h('button', { type: 'submit', text: '＋ Add' })));
+    } }, addIn, h('button', { type: 'submit', text: '＋ Add' }));
+    addForm.hidden = !!users.length;
+    const showAdd = (on) => { addForm.hidden = !on; addBtn.setAttribute('aria-expanded', String(on)); if (on) addIn.focus(); };
+    list.append(addForm);
+    // Only says something while accounts are loading or when something went wrong.
     const status = h('p', { class: 'hint', text: users.length ? 'Loading ' + users.length + ' accounts…' : 'No accounts in this feed yet.' });
     const posts = h('div', { class: 'feed-posts' });
     const miss = h('div');
@@ -2917,8 +2921,6 @@
       posts.textContent = '';
       // Every video of this view, newest first, for the full-screen reels.
       const vids = ps.filter((x) => x.video && !(x.slides && x.slides.length > 1));
-      if (vids.length) chipsBox.prepend(h('button', { type: 'button', class: 'chip reels-chip', onclick: () => openReels(vids, 0) },
-        h('span', { class: 'fp-ic', html: IC_REELS }), 'Reels · ' + vids.length));
       let lastDay = '';
       ps.forEach((x) => {
         if (kind === 'dates' && x.when !== lastDay) { lastDay = x.when; posts.append(h('div', { class: 'feed-day', text: dayLabel(x.when) })); }
@@ -2928,8 +2930,7 @@
           try { await editUser(x.u, false); } catch (err) { toast(err.message); }
         }, !fits(x), vi >= 0 ? () => openReels(vids, vi) : null));
       });
-      status.textContent = (kind === 'dates' ? 'By date' : 'Newest first') + ' · last 21 days' + (res.sorted === false ? '' : ' · only posts that fit ' + topic)
-        + (res.pending ? ' · ' + res.pending + ' accounts still loading' : '') + (res.slowed ? ' · Instagram asked to slow down, more later' : '');
+      status.textContent = '';
       if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing here' }), kind === 'all' ? 'No posts in the last 21 days.' : 'Nothing of this kind right now.'));
       if (hiddenN) posts.append(h('button', { type: 'button', class: 'feed-hidden', text: showHidden ? 'Hide the ' + hiddenN + ' posts that don’t fit ' + topic : hiddenN + ' posts didn’t fit ' + topic + ' – show them', onclick: () => { showHidden = !showHidden; draw(); } }));
     };
@@ -2939,8 +2940,6 @@
     const all = store.get(FEED_CACHE_KEY, {});
     const kept = all[cacheKey];
     const sameUsers = kept && kept.users === users.join(',');
-    const stamp = () => { if (lastAt) status.append(h('span', { class: 'feed-age', text: ' · updated ' + agoShort(lastAt) })); };
-    let lastAt = 0;
     const remember = (res) => {
       const c = store.get(FEED_CACHE_KEY, {});
       c[cacheKey] = { at: Date.now(), users: users.join(','), res: { ...res, posts: (res.posts || []).filter((x) => x.at >= since).slice(0, 60) } };
@@ -2959,31 +2958,32 @@
     const fresh = h('button', { type: 'button', class: 'feed-new', hidden: true });
     list.insertBefore(fresh, chipsBox);
     // Show what's kept right away (minus accounts you removed since); accounts you added come with the refresh.
-    if (kept) { const on = new Set(users); lastRes = { ...kept.res, posts: (kept.res.posts || []).filter((x) => on.has(x.u)) }; lastAt = kept.at; draw(); stamp(); showMissing(kept.res); }
-    if (sameUsers && Date.now() - kept.at < 30 * 60000) return;
+    if (kept) { const on = new Set(users); lastRes = { ...kept.res, posts: (kept.res.posts || []).filter((x) => on.has(x.u)) }; draw(); showMissing(kept.res); }
+    if (sameUsers && !(kept.res.pending && !lastRes.posts.length) && Date.now() - kept.at < 30 * 60000) return;
     (async () => {
       for (let round = 0; round < 8; round++) {
         let res;
         try { res = await api('POST', '/feed', { users, topic, city }); }
-        catch (e) { if (!lastRes) status.textContent = 'Couldn’t load the feed: ' + e.message; return; }
+        catch (e) { status.textContent = lastRes ? '' : 'Couldn’t load the feed: ' + e.message; return; }
         if (location.hash !== startHash) return;
         if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
         remember(res);
-        if (!lastRes || !lastRes.posts.length) { lastRes = res; lastAt = Date.now(); draw(); stamp(); showMissing(res); }
+        if (!lastRes || !lastRes.posts.length) { lastRes = res; draw(); showMissing(res); }
         else {
           // Already showing the kept feed: offer the new posts instead of redrawing under your finger.
           const seen = new Set(lastRes.posts.map((x) => x.permalink));
           const n = (res.posts || []).filter((x) => x.at >= since && !seen.has(x.permalink)).length;
           const next = res;
-          if (n) { fresh.hidden = false; fresh.textContent = '↑ ' + n + (n === 1 ? ' new post' : ' new posts') + ' – show'; fresh.onclick = () => { lastRes = next; lastAt = Date.now(); fresh.hidden = true; draw(); stamp(); showMissing(next); window.scrollTo({ top: 0, behavior: 'smooth' }); }; }
+          if (n) { fresh.hidden = false; fresh.textContent = '↑ ' + n + (n === 1 ? ' new post' : ' new posts') + ' – show'; fresh.onclick = () => { lastRes = next; fresh.hidden = true; draw(); showMissing(next); window.scrollTo({ top: 0, behavior: 'smooth' }); }; }
           else {
             // Same posts: take the newer details (profile pictures, likes) and redraw only if something gained a picture.
             const byLink = new Map((next.posts || []).map((y) => [y.permalink, y]));
             const gained = lastRes.posts.some((x) => !x.pic && byLink.get(x.permalink) && byLink.get(x.permalink).pic);
-            lastRes = { ...next, posts: lastRes.posts.map((x) => byLink.get(x.permalink) || x) }; lastAt = Date.now();
-            if (gained) { draw(); stamp(); }
+            lastRes = { ...next, posts: lastRes.posts.map((x) => byLink.get(x.permalink) || x) };
+            if (gained) draw();
           }
         }
+        status.textContent = res.slowed ? 'Instagram asked to slow down – more posts later.' : res.pending && round < 7 ? res.pending + (res.pending === 1 ? ' account' : ' accounts') + ' still loading…' : '';
         // Keep going while accounts are new to the server or due for a refresh.
         if ((!res.pending && !res.stale) || res.slowed) return;
         await new Promise((ok) => setTimeout(ok, 1500));
