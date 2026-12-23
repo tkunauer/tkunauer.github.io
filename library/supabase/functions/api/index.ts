@@ -2050,13 +2050,30 @@ async function transcribe(videoUrl: string) {
   return text ? text.slice(0, 20000) : null;
 }
 
+/** Video link from Instagram's public embed page – for accounts the official API can't read, or reels it gives no file for. */
+async function embedVideo(code: string) {
+  try {
+    const html = await fetchText(`https://www.instagram.com/p/${code}/embed/captioned/`);
+    const esc = html.match(/\\"video_url\\":\\"(.*?)\\"/)?.[1];
+    if (esc) return JSON.parse(`"${esc.replace(/\\\\/g, "\\")}"`) as string;
+    const plain = html.match(/"video_url":"(.*?)"/)?.[1];
+    if (plain) return JSON.parse(`"${plain}"`) as string;
+    return html.match(/<video[^>]+src="([^"]+)"/i)?.[1]?.replace(/&amp;/g, "&") ?? null;
+  } catch (e) {
+    console.warn("embed video", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
 /** The video file of a saved post, passed through (the app reads stills from it; Instagram's file links have no CORS). */
 async function itemVideo(id: string) {
   const { data: item } = await db.from("items").select("source,author,ig_code").eq("id", id).maybeSingle();
-  if (!item || item.source !== "instagram" || !item.author) return json({ error: "No video" }, 404);
-  const m = await igPostByCode(String(item.author).replace(/^@/, ""), item.ig_code).catch(() => null);
-  if (!m?.video) return json({ error: "No video" }, 404);
-  const v = await fetch(m.video);
+  if (!item || item.source !== "instagram" || !item.ig_code) return json({ error: "No video" }, 404);
+  const m = item.author ? await igPostByCode(String(item.author).replace(/^@/, ""), item.ig_code).catch(() => null) : null;
+  const link = m?.video || await embedVideo(item.ig_code);
+  console.log("video source", m?.video ? "api" : link ? "embed" : "none");
+  if (!link) return json({ error: "No video" }, 404);
+  const v = await fetch(link, { headers: { "user-agent": UA } });
   if (!v.ok || !v.body) return json({ error: "Video not available" }, 502);
   return new Response(v.body, { headers: { ...CORS, "content-type": v.headers.get("content-type") || "video/mp4", "cache-control": "no-store" } });
 }
