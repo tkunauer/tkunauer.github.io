@@ -1946,8 +1946,8 @@
         if (!side.isConnected) return;
         // Nothing from Instagram: keep our own picture (no Instagram frame); its player only when there is no picture at all.
         // A carousel we couldn't read picture by picture also uses Instagram's player, so it can still be swiped.
-        // A reel Instagram hands out no file for (often licensed music): its own player, so it still plays.
-        if (m && m.found && !m.video && (base.reel || m.reel) && !m.slides) { show({ ...base, img: null, poster: base.img || 'x', reel: true, pic: m.pic || null, likes: m.likes, comments: m.comments }); return; }
+        // A reel Instagram hands out no file for (licensed music): it only plays on Instagram – say so on our picture.
+        if (m && m.found && !m.video && !m.slides && (base.reel || m.reel)) { show({ ...base, img: base.img || m.image || null, pic: m.pic || null, likes: m.likes, comments: m.comments, note: 'Instagram only plays this reel in its own app (licensed music) – tap to watch it there.' }); return; }
         if (!m || !m.found) { show(base.img && !base.reel && m && 'carousel' in m && !m.carousel ? { ...base, pic: (m && m.pic) || null } : { ...base, img: null, poster: base.img || 'x', reel: base.reel, pic: (m && m.pic) || null }); return; }
         show({ ...base, img: m.slides ? null : (m.video ? null : (m.image || base.img)), video: m.video || null, poster: m.poster || base.img,
           reel: base.reel || !!m.reel, pic: m.pic || null, likes: m.likes, comments: m.comments, slides: m.slides || undefined });
@@ -2732,8 +2732,11 @@
     const v = e.target;
     if (!v.isConnected) { autoIO.unobserve(v); autoVids.delete(v); v.pause(); return; }
     // A video you paused yourself stays paused until you tap it again.
-    if (e.isIntersecting && e.intersectionRatio >= 0.6 && !reelsOpen && !v.dataset.held) playV(v, feedSound); else if (!v.paused) v.pause();
-  }), { threshold: [0, 0.6] }) : null;
+    // Plays once most of it is in view – or, for a reel taller than the screen, once it fills most of the screen.
+    const screen = (e.rootBounds && e.rootBounds.height) || window.innerHeight;
+    const seen = e.isIntersecting && (e.intersectionRatio >= 0.6 || e.intersectionRect.height >= screen * 0.5);
+    if (seen && !reelsOpen && !v.dataset.held) playV(v, feedSound); else if (!v.paused) v.pause();
+  }), { threshold: [0, 0.15, 0.3, 0.45, 0.6, 0.8] }) : null;
   // Leaving the page: stop what's still playing.
   window.addEventListener('hashchange', () => setTimeout(() => autoVids.forEach((v) => { if (!v.isConnected) { v.pause(); autoIO && autoIO.unobserve(v); autoVids.delete(v); } }), 0));
   function autoVideo(src, poster, cls, onFail) {
@@ -2864,7 +2867,8 @@
     const fail = (box) => box.replaceWith(x.code ? igPlayer(x) : embedPh(x, open));
     const media = (x.slides && x.slides.length > 1) ? carousel(x.slides, open)
       : x.img
-      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }))
+      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }),
+        x.note ? h('span', { class: 'fp-note', text: x.note }) : null)
       : x.video
         ? autoVideo(x.video, x.poster, 'fp-media fp-vid', fail)
         : (x.code && (x.reel || x.poster)) ? igPlayer(x) : embedPh(x, open);
