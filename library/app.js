@@ -2011,24 +2011,30 @@
   }
 
   function chefPanel(c) {
-    const list = (title, arr, fn) => (arr && arr.length)
-      ? [h('div', { class: 'group-name', style: 'margin-top:14px', text: title }), h('ul', { class: 'tips' }, arr.map((x) => h('li', null, fn ? fn(x) : x)))]
+    // Short and to the point: one line per idea, at most three per topic, the rest folded away.
+    const brief = (t) => { t = String(t || '').trim(); if (t.length <= 120) return t; const m = t.match(/^.{40,120}?[.!?;](\s|$)/); return m ? m[0].trim() : t.slice(0, 117).replace(/\s+\S*$/, '') + '…'; };
+    const sec = (title, arr, fn, n = 3) => (arr && arr.length)
+      ? h('div', { class: 'chef-sec' }, h('div', { class: 'chef-h', text: title }), h('ul', null, arr.slice(0, n).map((x) => h('li', null, fn ? fn(x) : brief(x)))))
       : null;
+    const meta = [c.refinement, c.difficulty + (c.active_time ? ' · ' + c.active_time + ' aktiv' : '')].filter(Boolean).join(' · ');
+    const more = [
+      sec('Lagerung & Sicherheit', c.storage_safety),
+      sec('Reste verwerten', c.leftovers),
+      c.season_note ? h('p', { class: 'chef-note', text: brief(c.season_note) }) : null,
+    ].filter(Boolean);
     return h('div', { class: 'panel chef' },
-      h('h3', null, 'Küchenchef', h('span', { class: 'chef-course', text: c.course })),
-      h('div', { class: 'chips', style: 'margin:0 0 10px' },
-        h('span', { class: 'chip', text: c.refinement }),
-        h('span', { class: 'chip', text: 'Aufwand: ' + c.difficulty + (c.active_time ? ' · ' + c.active_time + ' aktiv' : '') }),
-        h('span', { class: 'chip' + (c.in_season_now ? ' ok' : ' warn'), text: c.in_season_now ? 'Passt zur Saison' : 'Gerade nicht Saison' })),
-      h('p', { style: 'margin:0', text: c.verdict }),
-      (c.warnings && c.warnings.length) ? h('div', { class: 'notice', style: 'margin-bottom:0' }, c.warnings.map((w) => h('div', { class: 'with-ico' }, line('warn', 'sm'), w))) : null,
-      list('Verfeinern', c.upgrades),
-      list('Regional & saisonal', c.local_seasonal, (x) => [h('b', { text: x.ingredient + ': ' }), x.suggestion]),
-      c.season_note ? h('p', { class: 'hint', text: c.season_note }) : null,
-      list('Vorbereiten', c.prep_ahead, (x) => [h('b', { text: x.when + ': ' }), x.what, x.how ? ' (' + x.how + ')' : '']),
-      list('Lagerung & Sicherheit', c.storage_safety),
-      list('Reste verwerten', c.leftovers),
-      c.pairing ? [h('div', { class: 'group-name', style: 'margin-top:14px', text: 'Dazu trinken' }), h('p', { style: 'margin:0', text: c.pairing })] : null);
+      h('div', { class: 'chef-top' },
+        h('h3', null, 'Küchenchef'),
+        h('span', { class: 'chef-meta' }, meta, ' · ', h('span', { class: c.in_season_now ? 'ok' : 'warn', text: c.in_season_now ? 'Saison' : 'nicht Saison' })),
+        c.course ? h('span', { class: 'chef-course', text: c.course }) : null),
+      c.verdict ? h('p', { class: 'chef-verdict', text: brief(c.verdict) }) : null,
+      (c.warnings && c.warnings.length) ? h('div', { class: 'chef-warn' }, c.warnings.slice(0, 2).map((w) => h('div', { class: 'with-ico' }, line('warn', 'sm'), brief(w)))) : null,
+      h('div', { class: 'chef-grid' },
+        sec('Verfeinern', c.upgrades),
+        sec('Regional & saisonal', c.local_seasonal, (x) => [h('b', { text: x.ingredient + ': ' }), brief(x.suggestion)]),
+        sec('Vorbereiten', c.prep_ahead, (x) => [h('b', { text: x.when + ': ' }), brief(x.what)]),
+        c.pairing ? h('div', { class: 'chef-sec' }, h('div', { class: 'chef-h', text: 'Dazu trinken' }), h('p', { text: brief(c.pairing) })) : null),
+      more.length ? h('details', { class: 'chef-more' }, h('summary', { text: 'Mehr vom Küchenchef' }), ...more) : null);
   }
 
   function placesPanel(places) {

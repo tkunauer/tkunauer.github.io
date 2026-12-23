@@ -727,3 +727,22 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 .detail-post .fp-text { -webkit-line-clamp: 12; }
 /* The hidden video the app reads stills from */
 .stills-video { position: fixed; left: -10px; top: -10px; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+/* Küchenchef: compact, one line per idea */
+.panel.chef h3 { margin: 0; }
+.chef-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.chef-top .chef-course { margin-left: auto; }
+.chef-meta { font-size: 13px; color: var(--muted); }
+.chef-meta .warn { color: #b0631a; }
+.chef-meta .ok { color: var(--accent); }
+.chef-verdict { margin: 8px 0 0; font-size: 15px; }
+.chef-warn { margin-top: 8px; font-size: 13px; color: #9a5a1c; display: grid; gap: 2px; }
+.chef-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px 22px; margin-top: 14px; }
+.chef-sec .chef-h { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+.chef-sec ul { margin: 0; padding-left: 16px; font-size: 14px; line-height: 1.45; }
+.chef-sec li + li { margin-top: 3px; }
+.chef-sec p { margin: 0; font-size: 14px; }
+.chef-more { margin-top: 12px; font-size: 14px; }
+.chef-more summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 13px; }
+.chef-more .chef-sec { margin-top: 10px; }
+.chef-note { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+.chef-warn .with-ico { align-items: flex-start; } .chef-warn .with-ico svg { margin-top: 2px; flex: none; }
