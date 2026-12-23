@@ -153,7 +153,7 @@
       markStills(i.id);
       const blob = await videoBlob(i.id);
       const frames = blob ? await videoStills(blob) : null;
-      if (!frames || !frames.length) { if (!quiet) toast('No video to read for this post'); return false; }
+      if (!frames || !frames.length) { if (!blob) api('POST', '/items/' + i.id + '/frames', { none: true }).catch(() => {}); if (!quiet) toast('No video to read for this post'); return false; }
       if (!quiet) toast(asrModel ? 'Listening to the video…' : 'Listening to the video… (the first time loads the speech model, about 80 MB)');
       const transcript = await speechToText(blob).catch((e) => { console.warn('speech', e); return null; });
       await api('POST', '/items/' + i.id + '/frames', { frames, transcript });

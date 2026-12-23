@@ -17,6 +17,8 @@
 //   POST   /items                   { url | text, folder_id?, note? } -> item
 //   PATCH  /items/:id               { folder_id?, title?, note?, caption?, recipe?, places?, tips?, chef? }
 //   POST   /items/:id/reprocess     { caption? }  -> read the post again (optionally with pasted caption)
+//   GET    /videos/pending          -> posts whose video still has to be read (video reader)
+//   GET    /items/:id/video         -> the video file;  POST /items/:id/frames { frames, transcript } or { none: true }
 //   DELETE /items/:id
 //   POST   /import                  { entries: [{ url, collection, caption?, author? }] }  (Instagram data export)
 //   POST   /queue/scrape            -> fetch captions + covers for up to 5 imported posts (free)
@@ -234,6 +236,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
       if (req.method === "DELETE" && parts[1]) return json(await deleteInterest(parts[1]));
     }
 
+    if (req.method === "GET" && path === "/videos/pending") return json(await pendingVideos());
     if (parts[0] === "items") {
       if (req.method === "POST" && parts.length === 1) return json(await createItem(body), 201);
       const id = parts[1];
@@ -2059,7 +2062,20 @@ async function itemVideo(id: string) {
 }
 
 /** Stills the app took from the video: analyse again with them (and the transcript). */
+async function pendingVideos() {
+  // Instagram posts of the last two weeks whose video hasn't been read yet (for the video reader on GitHub).
+  const since = new Date(Date.now() - 14 * 86400000).toISOString();
+  const { data } = await db.from("items").select("id,extra,status").eq("source", "instagram").gte("created_at", since).order("created_at", { ascending: false }).limit(60);
+  return { items: (data ?? []).filter((i) => !i.extra?.frames_at && !["pending", "gathering", "processing"].includes(i.status)).map((i) => i.id).slice(0, 10) };
+}
+
 async function itemFrames(id: string, b: Item) {
+  if (b.none) {
+    // No video file (a photo, or Instagram doesn't hand it out): don't try again.
+    const { data: it } = await db.from("items").select("extra").eq("id", id).maybeSingle();
+    if (it) await db.from("items").update({ extra: { ...(it.extra ?? {}), frames_at: new Date().toISOString(), frames: 0 } }).eq("id", id);
+    return { ok: true, frames: 0 };
+  }
   const frames = arr(b.frames).map((f) => String(f).replace(/^data:image\/jpeg;base64,/, "")).filter((f) => /^[A-Za-z0-9+/=]+$/.test(f) && f.length < 700000).slice(0, 20);
   if (!frames.length) throw new Error("No pictures from the video");
   if (!anthropic) throw new Error("No Claude API key on the server (secret ANTHROPIC_API_KEY).");

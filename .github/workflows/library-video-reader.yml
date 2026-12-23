@@ -1,0 +1,50 @@
+name: Library video reader
+# Reads new Instagram videos of the Library (stills + speech) so their analysis is complete before the app is opened.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+  repository_dispatch:
+    types: [library-video]
+concurrency:
+  group: library-video-reader
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: library/video-reader
+      - name: Anything to read?
+        id: check
+        env:
+          LIBRARY_API: ${{ secrets.LIBRARY_API }}
+          LIBRARY_CODE: ${{ secrets.LIBRARY_CODE }}
+        run: |
+          n=$(curl -fsS -H "x-space-code: $LIBRARY_CODE" "${LIBRARY_API%/}/videos/pending" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items",[])))' || echo 0)
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "$n post(s) waiting"
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.count != '0'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: library/video-reader/requirements.txt
+      - uses: actions/cache@v4
+        if: steps.check.outputs.count != '0'
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-small-v1
+      - name: Read the videos
+        if: steps.check.outputs.count != '0'
+        env:
+          LIBRARY_API: ${{ secrets.LIBRARY_API }}
+          LIBRARY_CODE: ${{ secrets.LIBRARY_CODE }}
+        run: |
+          sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1 || true
+          pip install -q -r library/video-reader/requirements.txt
+          python library/video-reader/read_videos.py
