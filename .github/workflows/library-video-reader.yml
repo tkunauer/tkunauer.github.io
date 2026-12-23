@@ -22,7 +22,7 @@ jobs:
       - name: Anything to read?
         id: check
         env:
-          LIBRARY_API: ${{ secrets.LIBRARY_API }}
+          LIBRARY_API: ${{ secrets.LIBRARY_API || 'https://mbysqfhbdceesqnbhham.supabase.co/functions/v1/api' }}
           LIBRARY_CODE: ${{ secrets.LIBRARY_CODE }}
         run: |
           n=$(curl -fsS -H "x-space-code: $LIBRARY_CODE" "${LIBRARY_API%/}/videos/pending" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items",[])))' || echo 0)
@@ -42,7 +42,7 @@ jobs:
       - name: Read the videos
         if: steps.check.outputs.count != '0'
         env:
-          LIBRARY_API: ${{ secrets.LIBRARY_API }}
+          LIBRARY_API: ${{ secrets.LIBRARY_API || 'https://mbysqfhbdceesqnbhham.supabase.co/functions/v1/api' }}
           LIBRARY_CODE: ${{ secrets.LIBRARY_CODE }}
         run: |
           sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1 || true
