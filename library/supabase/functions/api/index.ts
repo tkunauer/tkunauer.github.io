@@ -543,7 +543,8 @@ async function importEntries(b: { entries?: ImportEntry[] }) {
     const author = typeof e.author === "string" && /^[\w.]{1,30}$/.test(e.author.trim()) ? e.author.trim() : null;
     const row: Item = { url, source: ig ? "instagram" : "web", ig_code: ig?.code ?? null, folder_id: folderId, auto_filed: !folderId, status: "pending", caption, author };
     const saved = str(e.saved_at, 40);
-    if (saved && !Number.isNaN(Date.parse(saved))) row.created_at = new Date(saved).toISOString();
+    // Always set: in a batch insert a missing column becomes null, not the table's default.
+    row.created_at = saved && !Number.isNaN(Date.parse(saved)) ? new Date(saved).toISOString() : new Date().toISOString();
     // Already analysed: keep it; fetching the picture later marks it ready without the AI.
     const prepared = str(e.summary, 600) ? normalize({ title: e.title, summary: e.summary, content_type: e.content_type, tags: e.tags, tips: e.tips, places: e.places, recipe: e.recipe, chef: e.chef }) : null;
     // Recipes count as analysed only with ingredients and steps (those without go to the AI).
