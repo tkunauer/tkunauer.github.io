@@ -2143,7 +2143,9 @@ async function itemMedia(id: string) {
   // Older posts (the API lists only the latest 50) or private/personal accounts: Instagram's public embed page.
   const e = item.ig_code ? await embedMedia(item.ig_code) : null;
   const pic = igPics.get(u) ?? e?.pic ?? null;
-  if (!e || (!e.image && !e.video)) return { found: false, pic };
+  // A carousel whose pictures couldn't be read: the app falls back to Instagram's player, so it can still be swiped.
+  const carousel = !!e?.carousel && !e?.slides;
+  if (!e || (!e.image && !e.video) || carousel) return { found: false, pic, carousel };
   return { found: true, image: e.image, video: e.video, poster: e.video ? e.image : null, reel: !!e.video, likes: e.likes, comments: null, pic, slides: e.slides };
 }
 
@@ -2165,8 +2167,10 @@ async function embedMedia(code: string) {
     // Profile pictures live under /t51.2885-19/ on Instagram's image servers.
     const pic = all("profile_pic_url")[0] ?? clean([...html.matchAll(/<img[^>]+src="([^"]+)"/gi)].map((x) => x[1]).find((x) => x.includes("t51.2885-19")) ?? "") ?? null;
     const likes = Number(html.match(/edge_liked_by\\*":\\*\{\\*"count\\*":(\d+)/)?.[1] ?? NaN);
-    const slides = shots.length > 2 ? shots.slice(1).map((img) => ({ img, video: null, poster: null })) : null;
-    return { image, video, pic, slides, likes: Number.isFinite(likes) ? likes : null };
+    // The post's own display_url repeats the first slide, so the distinct links are the slides.
+    const slides = shots.length > 1 ? shots.map((img) => ({ img, video: null, poster: null })) : null;
+    const carousel = !!slides || /edge_sidecar_to_children|GraphSidecar|carousel_media|"Sidecar"/i.test(html);
+    return { image, video, pic, slides, carousel, likes: Number.isFinite(likes) ? likes : null };
   } catch (e) {
     console.warn("embed media", e instanceof Error ? e.message : e);
     return null;

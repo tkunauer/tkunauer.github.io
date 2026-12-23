@@ -1918,7 +1918,8 @@
       api('GET', '/items/' + i.id + '/media').then((m) => {
         if (!side.isConnected) return;
         // Nothing from Instagram: keep our own picture (no Instagram frame); its player only when there is no picture at all.
-        if (!m || !m.found) { show(base.img ? { ...base, pic: (m && m.pic) || null } : { ...base, img: null, poster: 'x', reel: base.reel, pic: (m && m.pic) || null }); return; }
+        // A carousel we couldn't read picture by picture also uses Instagram's player, so it can still be swiped.
+        if (!m || !m.found) { show(base.img && m && 'carousel' in m && !m.carousel ? { ...base, pic: (m && m.pic) || null } : { ...base, img: null, poster: base.img || 'x', reel: base.reel, pic: (m && m.pic) || null }); return; }
         show({ ...base, img: m.slides ? null : (m.video ? null : (m.image || base.img)), video: m.video || null, poster: m.poster || base.img,
           reel: base.reel || !!m.reel, pic: m.pic || null, likes: m.likes, comments: m.comments, slides: m.slides || undefined });
       }).catch(() => {});
