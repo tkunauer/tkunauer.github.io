@@ -79,8 +79,9 @@ def main():
                     continue
                 try:
                     said = speech(v, d)
-                except Exception as e:  # the stills still help
-                    print("speech failed:", type(e).__name__)
+                except Exception:  # the stills still help; the trace only names library files
+                    import traceback
+                    print("speech failed:\n" + "".join(traceback.format_exc().splitlines(True)[-12:]))
                     said = None
                 call("POST", f"/items/{pid}/frames", {"frames": frames, "transcript": said})
                 done += 1
