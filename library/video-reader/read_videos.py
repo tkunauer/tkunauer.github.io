@@ -45,14 +45,17 @@ _model = None
 
 def speech(video, workdir):
     global _model
-    wav = os.path.join(workdir, "a.wav")
-    if subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", video, "-vn", "-ac", "1", "-ar", "16000", wav]).returncode or not os.path.exists(wav):
+    # The sound as 16 kHz mono floats, decoded by ffmpeg (faster-whisper's own decoder breaks with newer PyAV).
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"], capture_output=True).stdout
+    if len(pcm) < 16000 * 4:
         return None  # no sound track
+    import numpy as np
+    audio = np.frombuffer(pcm, dtype=np.float32)
     if _model is None:
         from faster_whisper import WhisperModel
         _model = WhisperModel(os.environ.get("WHISPER_MODEL", "small"), device="cpu", compute_type="int8")
     # vad_filter skips music-only parts, so songs don't turn into invented words.
-    segments, _ = _model.transcribe(wav, vad_filter=True, beam_size=5)
+    segments, _ = _model.transcribe(audio, vad_filter=True, beam_size=5)
     text = " ".join(s.text.strip() for s in segments).strip()
     return text[:20000] if len(text) > 3 else None
 
