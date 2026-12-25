@@ -2033,7 +2033,10 @@
       const base = { u, code: i.ig_code, permalink: i.url, at: Date.parse(i.created_at) || Date.now(), img: src || null, thumb: thumbOf(i), video: null, poster: null,
         reel: /\/reels?\//.test(i.url || ''), text: i.caption || '', pic: null, likes: null, comments: null };
       const side = h('div', { class: 'detail-side detail-post' });
-      const show = (x) => { side.textContent = ''; const c = feedPostCard(x, '', null, false, x.video ? () => openReels([x], 0) : null); c.querySelector('.fp-who small').textContent = 'Saved post'; side.append(c); };
+      const show = (x) => { side.textContent = ''; const c = feedPostCard(x, '', null, false, x.video ? () => openReels([x], 0) : null); c.querySelector('.fp-who small').textContent = 'Saved post';
+        // A saved post shows its whole caption.
+        const t = c.querySelector('.fp-text'); if (t) t.classList.add('open'); const mo = c.querySelector('.fp-more'); if (mo) mo.remove();
+        side.append(c); };
       show(base);
       sheetBody.append(h('div', { class: 'detail' }, side, body));
       // Fresh links from Instagram's API (professional accounts): the video plays here, likes and profile picture show.
@@ -2978,6 +2981,12 @@
     track.querySelectorAll('video').forEach((v) => io ? io.observe(v) : (v.controls = true));
   }
 
+  // Shows a caption's “more” once it's laid out and turns out longer than its 4 lines.
+  const capIO = 'ResizeObserver' in window ? new ResizeObserver((es) => es.forEach((e) => {
+    const cap = e.target, more = cap.nextElementSibling;
+    if (!more || !more.classList.contains('fp-more') || cap.classList.contains('open')) return;
+    more.hidden = cap.scrollHeight <= cap.clientHeight + 2;
+  })) : { observe: (cap) => setTimeout(() => { const more = cap.nextElementSibling; if (more) more.hidden = cap.scrollHeight <= cap.clientHeight + 2; }, 0) };
   function feedPostCard(x, topic, onRemove, offTopic, onReels) {
     const ago = (ms) => { const hh = Math.max(1, Math.round((Date.now() - ms) / 3600000)); return hh < 24 ? hh + ' h ago' : Math.round(hh / 24) + (Math.round(hh / 24) === 1 ? ' day ago' : ' days ago'); };
     const open = igHref(x.permalink);
@@ -2994,7 +3003,9 @@
         : (x.code && (x.reel || x.poster)) ? igPlayer(x) : embedPh(x, open);
     const text = (x.text || '').trim();
     const cap = text ? h('p', { class: 'fp-text' }, h('a', { class: 'fp-cap-u', href: igProfile(x.u), target: '_blank', rel: 'noopener', text: x.u }), ' ', text) : null;
-    const more = text.length > 220 ? h('button', { type: 'button', class: 'fp-more', text: 'more', onclick: (e) => { e.preventDefault(); e.stopPropagation(); cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
+    // “more” whenever the caption is cut off (long text or many short lines), like on Instagram.
+    const more = text ? h('button', { type: 'button', class: 'fp-more', text: 'more', hidden: true, onclick: (e) => { e.preventDefault(); e.stopPropagation(); cap.classList.toggle('open'); more.textContent = cap.classList.contains('open') ? 'less' : 'more'; } }) : null;
+    if (cap) capIO.observe(cap);
     const whenTxt = x.when && x.when >= todayISO() ? new Date(x.when + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
     const act = (icon, n, label, attrs) => h(attrs.href ? 'a' : 'button', { class: 'fp-act', 'aria-label': label, title: label, ...(attrs.href ? { target: '_blank', rel: 'noopener' } : { type: 'button' }), ...attrs },
       h('span', { class: 'fp-ic', html: icon }), n != null ? h('span', { text: fmtN(n) }) : null);
