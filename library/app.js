@@ -484,14 +484,15 @@
     closeNav();
     const folder = r.kind === 'folder' && r.id ? byId().get(r.id) : null;
     const isInbox = r.kind === 'inbox';
+    const isWaiting = r.kind === 'waiting';
     const isTaste = r.kind === 'taste';
     const isPlaces = r.kind === 'places';
     const isFeeds = r.kind === 'feeds';
     const isMap = r.kind === 'map';
     const top = folder ? topOf(folder.id) : isPlaces ? travelTopic() : null;
     const isEvents = r.kind === 'events' || isEventsTopic(top);
-    const title = isMap ? 'Map' : isEvents ? 'Events' : isPlaces ? 'Places' : isFeeds ? 'Feeds' : top ? top.name : isInbox ? 'No topic yet' : isTaste ? 'What we like' : libTitle();
-    const titleIcon = isMap ? 'pin' : isFeeds ? 'feed' : isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox ? 'inbox' : null;
+    const title = isMap ? 'Map' : isEvents ? 'Events' : isPlaces ? 'Places' : isFeeds ? 'Feeds' : top ? top.name : isInbox ? 'No topic yet' : isWaiting ? 'Not analysed yet' : isTaste ? 'What we like' : libTitle();
+    const titleIcon = isMap ? 'pin' : isFeeds ? 'feed' : isEvents ? 'events' : top ? topicIcon(top) : isTaste ? 'heart' : isInbox || isWaiting ? 'inbox' : null;
     const libHint = isPlaces ? 'Search places…' : top && !isEvents ? 'Search in ' + top.name + '…' : 'Search your library…';
     if (searchMode === 'ask' && !inApp()) searchMode = 'lib';
     const modes = [['lib', 'Library'], inApp() ? ['ask', 'Ask AI'] : null, ['ig', 'Instagram']].filter(Boolean);
@@ -547,6 +548,7 @@
       if (isFeeds) return r.id ? renderFeedRead(list, r.id) : renderFeeds(list);
       if (query.trim()) return renderSearch(list, query.trim(), isEvents ? null : top, renderList);
       if (isInbox) return renderUnsorted(list, renderList);
+      if (isWaiting) return renderWaiting(list, renderList);
       if (isTaste) return renderTaste(list);
       if (isEvents) return renderEvents(list, folder, renderList);
       if (folder) return renderTopic(list, folder, renderList);
@@ -599,8 +601,8 @@
     if (isDemo()) list.append(h('div', { class: 'demo-banner' }, h('span', { text: 'Demo with sample posts' }), h('button', { class: 'linkish', text: 'Leave', onclick: leaveDemo })));
     const fresh = items.filter(isNew).length;
     if (fresh) list.append(h('div', { class: 'panel claude' },
-      h('p', { style: 'margin:0 0 10px' }, h('strong', { text: fresh + (fresh === 1 ? ' post isn’t' : ' posts aren’t') + ' analysed yet.' }),
-        inApp() ? ' The assistant sorts them, writes up recipes and adds the chef’s notes.' : ' Claude sorts them, writes up recipes and adds the chef’s notes – via the Claude app.'),
+      h('p', { style: 'margin:0 0 10px' }, h('a', { href: '#/waiting', class: 'waiting-link' }, h('strong', { text: fresh + (fresh === 1 ? ' post isn’t' : ' posts aren’t') + ' analysed yet' }), ' – show them ›'), h('br'),
+        inApp() ? 'The assistant sorts them, writes up recipes and adds the chef’s notes.' : 'Claude sorts them, writes up recipes and adds the chef’s notes – via the Claude app.'),
       inApp() ? analyseAllBtn() : askClaudeBtn('Analyse in Claude', ASK_ANALYSE)));
     else if (loose.length) list.append(h('a', { class: 'loose', href: '#/inbox' }, line('inbox'),
       h('span', { text: loose.length + (loose.length === 1 ? ' post has' : ' posts have') + ' no topic yet' }), line('chevron', 'go')));
@@ -615,6 +617,15 @@
       list.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing saved yet' }),
         'Tap + to save an Instagram post or any recipe link, or use the “Save to our library” shortcut from the Share menu.'));
     } else renderItems(list, items.slice(0, view === 'list' ? 10 : 12), '', true);
+  }
+
+  // Posts still waiting for the analysis – opened from the notice on the overview.
+  function renderWaiting(list, rerender) {
+    const waiting = items.filter(isNew);
+    list.append(h('p', { class: 'hint', style: 'margin:4px 0 12px', text: waiting.length ? 'Open a post to analyse it alone, or analyse all of them at once.' : 'Everything is analysed.' }));
+    if (waiting.length) list.append(h('div', { style: 'margin-bottom:12px' }, inApp() ? analyseAllBtn() : askClaudeBtn('Analyse in Claude', ASK_ANALYSE)));
+    list.append(h('div', { class: 'section-title' }, h('span', { text: waiting.length + (waiting.length === 1 ? ' post' : ' posts') }), waiting.length ? viewToggle(rerender) : null));
+    renderItems(list, waiting, 'Nothing waiting.', false);
   }
 
   // Posts the AI hasn't put anywhere yet – reachable from the overview, not a tab of its own.

@@ -767,3 +767,6 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 .chef-more .chef-sec { margin-top: 10px; }
 .chef-note { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
 .chef-warn .with-ico { align-items: flex-start; } .chef-warn .with-ico svg { margin-top: 2px; flex: none; }
+
+.waiting-link { color: inherit; text-decoration: none; }
+.waiting-link:hover strong { text-decoration: underline; }
