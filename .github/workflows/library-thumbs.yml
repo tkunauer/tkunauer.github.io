@@ -1,0 +1,24 @@
+name: Library cover previews
+# Makes small previews of new cover pictures, so the Library's lists and grids load quickly.
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: library-thumbs
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  shrink:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: library/video-reader
+      - name: Make previews
+        env:
+          LIBRARY_API: ${{ secrets.LIBRARY_API || 'https://mbysqfhbdceesqnbhham.supabase.co/functions/v1/api' }}
+          LIBRARY_CODE: ${{ secrets.LIBRARY_CODE }}
+        run: python3 library/video-reader/thumbs.py

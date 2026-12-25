@@ -178,7 +178,20 @@ type Folder = { id: string; name: string; parent_id: string | null };
 // ---------------------------------------------------------------------------
 // HTTP entry point
 // ---------------------------------------------------------------------------
-Deno.serve(async (req) => {
+Deno.serve(async (req) => gzipped(req, await handle(req)));
+
+/** Big JSON answers (the library, feeds) go out compressed when the caller accepts it – about a sixth of the size. */
+async function gzipped(req: Request, res: Response) {
+  if (!/\bgzip\b/.test(req.headers.get("accept-encoding") ?? "") || res.headers.has("content-encoding") || !(res.headers.get("content-type") ?? "").startsWith("application/json")) return res;
+  const body = await res.text();
+  const headers = new Headers(res.headers);
+  if (body.length < 4096) return new Response(body, { status: res.status, headers });
+  headers.set("content-encoding", "gzip");
+  headers.append("vary", "accept-encoding");
+  return new Response(new Blob([body]).stream().pipeThrough(new CompressionStream("gzip")), { status: res.status, headers });
+}
+
+async function handle(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   if (!SPACES.length) return json({ error: "SPACE_CODES secret is not set on the server" }, 500);
 
@@ -199,7 +212,7 @@ Deno.serve(async (req) => {
   if (!space) return json({ error: "Wrong space code" }, 401);
   const body = ["POST", "PATCH"].includes(req.method) ? await req.json().catch(() => ({})) : {};
   return await spaceStore.run(space, () => route(req, path, parts, body));
-});
+}
 
 // deno-lint-ignore no-explicit-any
 async function route(req: Request, path: string, parts: string[], body: any): Promise<Response> {
@@ -237,6 +250,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
     }
 
     if (req.method === "GET" && path === "/videos/pending") return json(await pendingVideos());
+    if (req.method === "GET" && path === "/thumbs/pending") return json(await pendingThumbs());
     if (parts[0] === "items") {
       if (req.method === "POST" && parts.length === 1) return json(await createItem(body), 201);
       const id = parts[1];
@@ -244,6 +258,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
       if (req.method === "GET" && parts[2] === "media") return json(await itemMedia(id));
       if (req.method === "GET" && parts[2] === "video") return await itemVideo(id);
       if (req.method === "POST" && parts[2] === "frames") return json(await itemFrames(id, body));
+      if (req.method === "POST" && parts[2] === "thumb") return json(await saveThumb(id, body));
       if (req.method === "PATCH") return json(await updateItem(id, body));
       if (req.method === "DELETE") return json(await deleteItem(id));
     }
@@ -465,8 +480,9 @@ async function updateItem(id: string, b: Record<string, unknown>) {
 }
 
 async function deleteItem(id: string) {
-  const { data } = await db.from("items").select("cover_path").eq("id", id).single();
+  const { data } = await db.from("items").select("cover_path,extra").eq("id", id).single();
   if (data?.cover_path) await db.storage.from(BUCKET).remove([data.cover_path]);
+  if (data?.extra?.thumb_path) await db.storage.from(BUCKET).remove([data.extra.thumb_path]);
   const { error } = await db.from("items").delete().eq("id", id);
   if (error) throw error;
   return { ok: true };
@@ -2092,6 +2108,28 @@ async function itemVideo(id: string) {
   return new Response(v.body, { headers: { ...CORS, "content-type": v.headers.get("content-type") || "video/mp4", "cache-control": "no-store" } });
 }
 
+/** Covers without a small preview yet (made by the job on GitHub, so lists load quickly). */
+async function pendingThumbs() {
+  const { data } = await db.from("items").select("id,cover_path,extra").not("cover_path", "is", null).is("extra->>thumb_of", null).order("created_at", { ascending: false }).limit(300);
+  const todo = (data ?? []).filter((i) => i.extra?.thumb_of !== i.cover_path).slice(0, 150);
+  return { items: todo.map((i) => ({ id: i.id, cover: i.cover_path })) };
+}
+
+async function saveThumb(id: string, b: Item) {
+  const { data: it } = await db.from("items").select("extra,cover_path").eq("id", id).maybeSingle();
+  if (!it?.cover_path) throw new Error("Not found");
+  const b64 = typeof b.thumb === "string" ? b.thumb : "";
+  if (!b.none && (!/^[A-Za-z0-9+/=]+$/.test(b64) || b64.length > 400_000)) throw new Error("Preview missing or too large");
+  const extra: Item = { ...(it.extra ?? {}), thumb_of: it.cover_path };
+  if (b.none) { await db.from("items").update({ extra }).eq("id", id); return { ok: true }; }
+  const path = `thumbs/${id}-${crypto.randomUUID().slice(0, 8)}.jpg`;
+  const up = await db.storage.from(BUCKET).upload(path, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), { contentType: "image/jpeg", upsert: true, cacheControl: "31536000" });
+  if (up.error) throw up.error;
+  if (it.extra?.thumb_path) await db.storage.from(BUCKET).remove([it.extra.thumb_path]);
+  await db.from("items").update({ extra: { ...extra, thumb_path: path } }).eq("id", id);
+  return { ok: true };
+}
+
 /** Stills the app took from the video: analyse again with them (and the transcript). */
 async function pendingVideos() {
   // Instagram posts of the last two weeks whose video hasn't been read yet (for the video reader on GitHub).
@@ -2134,7 +2172,18 @@ async function itemFrames(id: string, b: Item) {
 }
 
 /** Fresh picture/video links, likes and profile picture of a saved Instagram post (the file links expire, so they aren't stored). */
+const mediaCache = new Map<string, { at: number; v: unknown }>();
 async function itemMedia(id: string) {
+  // The picture links last hours; Instagram is asked again only after 2 hours (per server instance).
+  const hit = mediaCache.get(id);
+  if (hit && Date.now() - hit.at < ((hit.v as { found?: boolean }).found ? 2 * 3600 * 1000 : 10 * 60 * 1000)) return hit.v;
+  const v = await itemMediaFresh(id);
+  if (mediaCache.size > 300) mediaCache.delete(mediaCache.keys().next().value!);
+  mediaCache.set(id, { at: Date.now(), v });
+  return v;
+}
+
+async function itemMediaFresh(id: string) {
   const { data: item } = await db.from("items").select("source,author,ig_code").eq("id", id).maybeSingle();
   if (!item || item.source !== "instagram" || !item.author) return { found: false };
   const u = String(item.author).replace(/^@/, "");
@@ -2193,7 +2242,9 @@ function igReason(e: unknown) {
 }
 
 /** Fetches the accounts whose cached posts are older than 3 hours (at most IG_FETCH_CAP per call) and returns the cache. Free – only Instagram's rate limit. */
-async function refreshIg(users: string[]) {
+const igRefreshing = new Set<string>();
+/** Accounts already in the cache answer at once; their refresh runs after the answer (only new accounts are waited for). */
+async function refreshIg(users: string[], waitForStale = true) {
   const { data: rows, error } = await raw.from("ig_cache").select("username, at, posts, error, name, last_at, sample").in("username", users);
   if (error) throw error;
   // deno-lint-ignore no-explicit-any
@@ -2203,7 +2254,22 @@ async function refreshIg(users: string[]) {
   const current = (c: { sample?: unknown; posts?: IgPost[] }) => c.sample != null && (!(c.posts ?? []).length || "pic" in (c.posts ?? [])[0]);
   const fresh = (u: string) => { const c = cache.get(u); return c && (c.error || current(c)) && Date.now() - Date.parse(c.at) < IG_TTL_MS; };
   const todo = users.filter((u) => !fresh(u)).sort((x, y) => (Date.parse(cache.get(x)?.at ?? 0) || 0) - (Date.parse(cache.get(y)?.at ?? 0) || 0));
-  const now = todo.slice(0, IG_FETCH_CAP);
+  const known = (u: string) => cache.has(u) && !cache.get(u).error;
+  const later = waitForStale ? [] : todo.filter((u) => known(u) && !igRefreshing.has(u)).slice(0, IG_FETCH_CAP);
+  const now = (waitForStale ? todo : todo.filter((u) => !known(u))).slice(0, IG_FETCH_CAP);
+  let stop = "";
+  if (later.length) {
+    later.forEach((u) => igRefreshing.add(u));
+    runInBackground(fetchIgAccounts(later, cache).finally(() => later.forEach((u) => igRefreshing.delete(u))));
+  }
+  stop = await fetchIgAccounts(now, cache);
+  if (stop === "token") { igAcct = null; throw new Error("The Instagram key (IG_TOKEN) no longer works – make a new one and save it in Supabase" + (igKeyError ? ` (Meta: ${igKeyError})` : "")); }
+  // Accounts still waiting for a refresh (the next call does the next batch, or shows what the background refresh got).
+  return { cache, stop, left: stop ? todo.length : Math.max(0, todo.length - now.length) };
+}
+
+// deno-lint-ignore no-explicit-any
+async function fetchIgAccounts(now: string[], cache: Map<string, any>) {
   let stop = "";
   for (let i = 0; i < now.length && !stop; i += 4) {
     await Promise.all(now.slice(i, i + 4).map(async (u) => {
@@ -2227,15 +2293,13 @@ async function refreshIg(users: string[]) {
       }
     }));
   }
-  if (stop === "token") { igAcct = null; throw new Error("The Instagram key (IG_TOKEN) no longer works – make a new one and save it in Supabase" + (igKeyError ? ` (Meta: ${igKeyError})` : "")); }
-  // Accounts still waiting for a refresh (the next call does the next batch).
-  return { cache, stop, left: stop ? todo.length : Math.max(0, todo.length - now.length) };
+  return stop;
 }
 
 async function readFeed(b: Item) {
   const users = [...new Set(strs(b.users, 200).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 150);
   if (!Deno.env.get("IG_TOKEN")) return { configured: false, posts: [], missing: [], pending: 0 };
-  const { cache, stop, left } = await refreshIg(users);
+  const { cache, stop, left } = await refreshIg(users, false);
   const posts: IgPost[] = [];
   const missing: { u: string; reason: string }[] = [];
   for (const u of users) {
@@ -2253,7 +2317,7 @@ async function readFeed(b: Item) {
 async function pulse(b: Item) {
   const users = [...new Set(strs(b.users, 400).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 300);
   if (!Deno.env.get("IG_TOKEN") || !users.length) return { accounts: [], pending: 0 };
-  const { cache, stop } = await refreshIg(users);
+  const { cache, stop } = await refreshIg(users, false);
   const accounts = users.filter((u) => cache.has(u)).map((u) => {
     const c = cache.get(u);
     const p = (c.posts ?? [])[0] as IgPost | undefined;

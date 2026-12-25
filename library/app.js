@@ -17,7 +17,7 @@
   function coverUrl(path) {
     if (!path) return null;
     if (String(path).startsWith('demo:') && window.LibraryDemo) return window.LibraryDemo.cover(path);
-    try { return new URL(apiBase()).origin + '/storage/v1/object/public/covers/' + encodeURIComponent(path); } catch (e) { return null; }
+    try { return new URL(apiBase()).origin + '/storage/v1/object/public/covers/' + String(path).split('/').map(encodeURIComponent).join('/'); } catch (e) { return null; }
   }
 
   // Which browser Instagram opens in. Instagram Focus only runs in Safari on the iPhone (Chrome there has no extensions).
@@ -183,12 +183,39 @@
     if (await readVideo(next, true)) { await new Promise((ok) => setTimeout(ok, 1500)); startPolling(); }
   }
 
+  // Fresh picture/video links of a saved post: asked once, kept for an hour, and asked early when you touch a post.
+  const MEDIA_KEY = 'library-media';
+  const mediaMem = new Map(Object.entries(store.get(MEDIA_KEY, {})).filter(([, c]) => c && Date.now() - c.at < 3600000).map(([k, c]) => [k, { at: c.at, p: Promise.resolve(c.m) }]));
+  function itemMediaOf(id) {
+    const c = mediaMem.get(id);
+    if (c && Date.now() - c.at < 3600000) return c.p;
+    const p = api('GET', '/items/' + id + '/media');
+    mediaMem.set(id, { at: Date.now(), p });
+    p.then((m) => {
+      const all = store.get(MEDIA_KEY, {});
+      all[id] = { at: Date.now(), m };
+      const keys = Object.keys(all).sort((a, b) => all[b].at - all[a].at);
+      keys.slice(80).forEach((k) => delete all[k]);
+      store.set(MEDIA_KEY, all);
+    }, () => mediaMem.delete(id));
+    return p;
+  }
+  const prefetchMedia = (e) => {
+    const a = e.target.closest && e.target.closest('[data-item], a[href^="#/item/"]');
+    if (!a || !config || isDemo()) return;
+    const id = a.dataset.item || decodeURIComponent(a.getAttribute('href').slice(7));
+    const it = items.find((x) => x.id === id);
+    if (it && it.source === 'instagram') itemMediaOf(id).catch(() => {});
+  };
+  document.addEventListener('pointerdown', prefetchMedia, { passive: true });
+  document.addEventListener('mouseover', prefetchMedia, { passive: true });
+
   async function refresh() {
     if (!config) return;
     try {
-      const data = await api('GET', '/library');
+      // All three at once (they used to wait for each other).
+      const [data, t, ev] = await Promise.all([api('GET', '/library'), api('GET', '/taste').catch(() => null), api('GET', '/events').catch(() => null)]);
       folders = data.folders; items = data.items; asks = data.asks || []; aiMode = data.ai || aiMode; space = data.space || space;
-      const [t, ev] = await Promise.all([api('GET', '/taste').catch(() => null), api('GET', '/events').catch(() => null)]);
       if (t) {
         taste = t;
         // The order you arranged on this device wins; if the server lost it, send it again.
@@ -1744,22 +1771,23 @@
 
   // A saved post: a compact row in the list view (more fits on the screen), a tile in the tile view.
   function itemCard(i, showPath) {
-    const src = coverUrl(i.cover_path);
+    // Lists and grids use the small preview when there is one for this cover (30 KB instead of 300).
+    const src = coverUrl(i.extra && i.extra.thumb_path && i.extra.thumb_of === i.cover_path ? i.extra.thumb_path : i.cover_path);
     const title = i.title || (isBusy(i) ? 'Reading the post…' : hostOf(i.url));
     const who = i.author ? '@' + i.author.replace(/^@/, '') : hostOf(i.url);
     const where = i.folder_id ? pathLabel(i.folder_id) + (i.auto_filed ? ' · sorted by AI' : '') : 'No topic yet';
     if (view === 'list') {
-      return h('button', { class: 'card line', onclick: () => go('#/item/' + i.id) },
-        h('span', { class: 'thumb' }, src ? h('img', { src, alt: '', loading: 'lazy' }) : line(i.event ? evKind(i.event)[0] : i.folder_id ? topicIcon(topOf(i.folder_id)) : 'folder'),
+      return h('button', { class: 'card line', 'data-item': i.id, onclick: () => go('#/item/' + i.id) },
+        h('span', { class: 'thumb' }, src ? h('img', { src, alt: '', loading: 'lazy', decoding: 'async' }) : line(i.event ? evKind(i.event)[0] : i.folder_id ? topicIcon(topOf(i.folder_id)) : 'folder'),
           i.source === 'instagram' && src ? h('span', { class: 'play' }, icon('play')) : null),
         h('span', { class: 'meta' },
           h('span', { class: 'title', text: title }),
           h('span', { class: 'sub', text: showPath ? who + ' · ' + where : who + (i.summary ? ' · ' + i.summary : '') })),
         statusBadge(i));
     }
-    return h('button', { class: 'card', onclick: () => go('#/item/' + i.id) },
+    return h('button', { class: 'card', 'data-item': i.id, onclick: () => go('#/item/' + i.id) },
       h('div', { class: 'cover' },
-        src ? h('img', { src, alt: '', loading: 'lazy' }) : h('div', { class: 'ph', text: hostOf(i.url) }),
+        src ? h('img', { src, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'ph', text: hostOf(i.url) }),
         statusBadge(i),
         i.source === 'instagram' ? h('span', { class: 'play' }, icon('play')) : null),
       h('div', { class: 'meta' },
@@ -1830,7 +1858,7 @@
         const body = { url: url.value.trim(), note: note.value.trim() };
         if (folder.value !== '__auto') body.folder_id = folder.value || null;
         const item = await api('POST', '/items', body);
-        items.unshift(item); store.set(CACHE_KEY, { folders, items });
+        items.unshift(item); saveCache();
         s.close(); render(); startPolling();
         toast(folder.value === '__auto' ? 'Saved – the AI is reading and sorting it' : 'Saved – reading the post…');
       } catch (err) { toast(err.message); save.disabled = false; save.textContent = 'Save'; }
@@ -1953,7 +1981,7 @@
       show(base);
       sheetBody.append(h('div', { class: 'detail' }, side, body));
       // Fresh links from Instagram's API (professional accounts): the video plays here, likes and profile picture show.
-      api('GET', '/items/' + i.id + '/media').then((m) => {
+      itemMediaOf(i.id).then((m) => {
         if (!side.isConnected) return;
         // Nothing from Instagram: keep our own picture (no Instagram frame); its player only when there is no picture at all.
         // A carousel we couldn't read picture by picture also uses Instagram's player, so it can still be swiped.
@@ -2020,7 +2048,7 @@
     note.value = i.note || '';
     note.addEventListener('blur', async () => {
       if (note.value === (i.note || '')) return;
-      try { const u = await api('PATCH', '/items/' + i.id, { note: note.value }); Object.assign(i, u); store.set(CACHE_KEY, { folders, items }); toast('Note saved'); } catch (e) { toast(e.message); }
+      try { const u = await api('PATCH', '/items/' + i.id, { note: note.value }); Object.assign(i, u); saveCache(); toast('Note saved'); } catch (e) { toast(e.message); }
     });
     body.append(h('div', { class: 'panel' }, h('h3', { text: 'Our note' }), note));
 
@@ -2139,7 +2167,7 @@
 
   function moveItem(i) {
     pickFolder('Move to…', i.folder_id, async (target) => {
-      try { const u = await api('PATCH', '/items/' + i.id, { folder_id: target }); Object.assign(i, u); store.set(CACHE_KEY, { folders, items }); toast('Moved to ' + pathLabel(target)); openItem(i.id); }
+      try { const u = await api('PATCH', '/items/' + i.id, { folder_id: target }); Object.assign(i, u); saveCache(); toast('Moved to ' + pathLabel(target)); openItem(i.id); }
       catch (e) { toast(e.message); }
     });
   }
@@ -2157,7 +2185,7 @@
       captionPaster(i, false),
       h('button', { class: 'btn danger', text: 'Delete', style: 'margin-top:16px', onclick: async () => {
         if (!confirm('Delete this saved post for both of you?')) return;
-        try { await api('DELETE', '/items/' + i.id); items = items.filter((x) => x.id !== i.id); store.set(CACHE_KEY, { folders, items }); closeSheets(); go(i.folder_id ? '#/folder/' + i.folder_id : '#/'); toast('Deleted'); }
+        try { await api('DELETE', '/items/' + i.id); items = items.filter((x) => x.id !== i.id); saveCache(); closeSheets(); go(i.folder_id ? '#/folder/' + i.folder_id : '#/'); toast('Deleted'); }
         catch (e) { toast(e.message); }
       } })));
   }
@@ -2383,7 +2411,7 @@
       ta.value = ''; send.disabled = true;
       try {
         const a = await api('POST', '/ask', { question: q, item_id: item ? item.id : undefined });
-        asks.unshift(a); store.set(CACHE_KEY, { folders, items, asks, ai: aiMode });
+        asks.unshift(a); saveCache();
         pending.replaceWith(askEntry(a));
       } catch (err) {
         pending.querySelector('.thinking').replaceWith(h('div', { class: 'notice err', text: err.message }));
