@@ -771,3 +771,11 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 
 .waiting-link { color: inherit; text-decoration: none; }
 .waiting-link:hover strong { text-decoration: underline; }
+
+/* Newest posts of one place or crew, shown under the map or under the crew */
+.acct-posts { margin: 14px 0; }
+.acct-posts[hidden] { display: none; }
+.crew-list .acct-posts { margin: 4px -12px 8px; padding: 10px 12px 0; border-top: 1px solid var(--line); }
+.acct-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.acct-head .section-title { margin: 0; }
+.acct-close { width: 32px; height: 32px; font-size: 14px; }

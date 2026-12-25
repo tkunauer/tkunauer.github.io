@@ -1249,7 +1249,8 @@
     const box = h('div', { class: 'map-box' }, h('div', { class: 'map-msg', text: 'Loading the map…' }));
     const info = h('p', { class: 'hint map-info' });
     const recent = h('div', { class: 'map-recent' });
-    list.append(filters, box, info, recent);
+    const acct = h('div', { class: 'acct-posts', hidden: true });
+    list.append(filters, box, info, acct, recent);
     try { list.append(mapActions(rerender)); } catch (e) { console.error(e); }
 
     Promise.all([loadPlaces().catch((e) => { toast(/not found/i.test(e.message) ? 'Places need the new server code – copy it again in Setup' : e.message); return (mapPlaces = []); })]).then(async () => {
@@ -1297,7 +1298,8 @@
       const markers = new Map();
       placed.forEach((p) => {
         const [, , emo, color] = catOf(p.cat);
-        const mk = map.marker(p, '<span style="background:' + color + '">' + emo + '</span>', () => placePopup(p, rerender));
+        // Tapping a place also shows its newest posts under the map, like in a feed.
+        const mk = map.marker(p, '<span style="background:' + color + '">' + emo + '</span>', () => { if (p.instagram && !isDemo()) accountPosts(acct, p.instagram, p.name); return placePopup(p, rerender); });
         if (p.instagram) markers.set(p.instagram, [...(markers.get(p.instagram) || []), mk]);
       });
       // Who posted lately: a dot on the pin, and a short list under the map.
@@ -1308,7 +1310,7 @@
           .sort((a, b) => Date.parse(igPulse.get(b.instagram).last_at) - Date.parse(igPulse.get(a.instagram).last_at)).slice(0, 12);
         if (!rows.length) return;
         recent.append(h('div', { class: 'section-title', text: 'Posted lately' }),
-          h('div', { class: 'panel crew-list' }, rows.map((p) => igRow(igPulse.get(p.instagram), p.name, catOf(p.cat)[2]))));
+          h('div', { class: 'panel crew-list' }, rows.map((p) => igRow(igPulse.get(p.instagram), p.name, catOf(p.cat)[2], null, () => accountPosts(acct, p.instagram, p.name)))));
       };
       drawPulse();
       pulseUsers(shown.map((p) => p.instagram), drawPulse);
@@ -1348,12 +1350,51 @@
     }).catch((e) => { console.error(e); box.textContent = ''; box.append(h('div', { class: 'map-msg', text: 'The map couldn’t start: ' + (e && e.message || e) })); });
   }
 
-  // One account row: picture of the newest post, name, when it last posted, the start of the caption. Tap = Instagram.
-  function igRow(a, title, emo, onRemove) {
+  // The newest posts of one account, shown like in a feed (under the map, or under a crew).
+  const accountPostsCache = new Map();
+  function accountPosts(panel, u, title) {
+    panel.textContent = '';
+    panel.hidden = false;
+    delete panel.dataset.closed;
+    const posts = h('div', { class: 'feed-posts' });
+    const status = h('p', { class: 'hint', text: 'Loading the posts…' });
+    panel.append(h('div', { class: 'acct-head' },
+      h('div', { class: 'section-title', text: 'Latest from ' + (title || '@' + u) }),
+      h('button', { type: 'button', class: 'icon-btn acct-close', 'aria-label': 'Close', text: '✕', onclick: () => { panel.hidden = true; panel.textContent = ''; panel.dataset.closed = '1'; } })), status, posts);
+    const draw = (res) => {
+      posts.textContent = '';
+      const ps = (res.posts || []).filter((x) => x.u === u).sort((a, b) => b.at - a.at).slice(0, 12);
+      const vids = ps.filter((x) => x.video && !(x.slides && x.slides.length > 1));
+      ps.forEach((x) => { const vi = vids.indexOf(x); posts.append(feedPostCard(x, '', null, false, vi >= 0 ? () => openReels(vids, vi) : null)); });
+      const miss = (res.missing || []).find((m) => m.u === u);
+      status.textContent = miss ? 'Can’t be read – private or not a professional account.' : ps.length ? '' : res.pending ? 'Loading the posts…' : 'No posts lately.';
+      if (!ps.length || miss) status.append(' ', h('a', { href: igHref('https://www.instagram.com/' + u + '/'), target: '_blank', rel: 'noopener', text: 'Open @' + u + ' on Instagram ↗' }));
+    };
+    const kept = accountPostsCache.get(u);
+    if (kept) draw(kept);
+    // Below the map on a phone: bring the start of the posts into view.
+    setTimeout(() => { const r = panel.getBoundingClientRect(); if (r.top > window.innerHeight * 0.85) window.scrollBy({ top: r.top - window.innerHeight * 0.55, behavior: 'smooth' }); }, 60);
+    if (kept && Date.now() - kept.at < 5 * 60000) return;
+    (async () => {
+      for (let round = 0; round < 6; round++) {
+        let res;
+        try { res = await api('POST', '/feed', { users: [u] }); } catch (e) { if (!kept) status.textContent = 'Couldn’t load the posts: ' + e.message; return; }
+        if (!panel.isConnected || panel.hidden) return;
+        accountPostsCache.set(u, { ...res, at: Date.now() });
+        draw(res);
+        if (!res.pending || res.slowed) return;
+        await new Promise((ok) => setTimeout(ok, 1500));
+      }
+    })();
+  }
+
+  // One account row: picture of the newest post, name, when it last posted, the start of the caption.
+  // Tap = its posts right here (onOpen), else Instagram.
+  function igRow(a, title, emo, onRemove, onOpen) {
     const fresh = !a.error && isFresh(a);
     const href = igHref('https://www.instagram.com/' + a.u + '/');
     return h('div', { class: 'crew' + (fresh ? ' fresh' : '') },
-      h('a', { class: 'crew-main', href, target: '_blank', rel: 'noopener' },
+      h('a', { class: 'crew-main', href, target: '_blank', rel: 'noopener', onclick: onOpen && !a.error ? (e) => { e.preventDefault(); onOpen(); } : null },
         a.img ? h('img', { class: 'crew-img', src: a.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : h('span', { class: 'crew-img crew-ph', text: emo || '📷' }),
         h('span', { class: 'crew-meta' },
           h('strong', null, title || a.name || '@' + a.u, fresh ? h('span', { class: 'crew-dot', title: 'Posted in the last ' + NEW_DAYS + ' days' }) : null),
@@ -1381,7 +1422,9 @@
       addIn.value = ''; await save([u, ...users]); pulseUsers([u], draw);
     } }, addIn, h('button', { type: 'submit', text: '＋ Add' }));
     const status = h('p', { class: 'hint' });
+    let openU = null, lastAcct = null; // the crew whose posts are open (stays open while the list refreshes)
     function draw() {
+      if (lastAcct && lastAcct.dataset.closed) openU = null;
       box.textContent = '';
       const c = crewOf();
       const users = (c && c.users) || [];
@@ -1393,9 +1436,19 @@
       }
       const rows = users.map((u) => igPulse.get(u) || { u, last_at: null })
         .sort((a, b) => (!!a.error - !!b.error) || (Date.parse(b.last_at || 0) || 0) - (Date.parse(a.last_at || 0) || 0));
-      box.append(h('div', { class: 'panel crew-list' }, rows.map((a) => igRow(a, null, null, () => {
-        if (confirm('Remove @' + a.u + ' from the crews of ' + city + '?')) save(users.filter((x) => x !== a.u));
-      }))));
+      const acct = h('div', { class: 'acct-posts', hidden: true });
+      lastAcct = acct;
+      box.append(h('div', { class: 'panel crew-list' }, rows.map((a) => {
+        const row = igRow(a, null, null, () => {
+          if (confirm('Remove @' + a.u + ' from the crews of ' + city + '?')) save(users.filter((x) => x !== a.u));
+        }, () => {
+          // Tap again = close; another crew = move the posts under it.
+          if (!acct.hidden && openU === a.u) { acct.hidden = true; acct.textContent = ''; openU = null; return; }
+          openU = a.u; row.after(acct); accountPosts(acct, a.u, a.name || '@' + a.u);
+        });
+        if (openU === a.u) setTimeout(() => { row.after(acct); accountPosts(acct, a.u, a.name || '@' + a.u); }, 0);
+        return row;
+      })));
       if (c.sites && c.sites.length) box.append(h('div', { class: 'section-title', text: 'Calendars' }),
         h('div', { class: 'chips map-cities' }, c.sites.map((u) => h('a', { class: 'chip', href: u, target: '_blank', rel: 'noopener', text: u.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') }))));
     }
