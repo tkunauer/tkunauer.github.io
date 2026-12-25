@@ -2813,8 +2813,6 @@
   }
   const SND_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>';
   const SND_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>';
-  const IC_HEART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-9.3-9.4C1.5 7.8 3.6 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.4 0 5.5 3.3 4.3 6.6-1.8 4.8-9.3 9.4-9.3 9.4z"/></svg>';
-  const IC_COMMENT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 0 1-12.6 7.4L3.5 20.5l1.1-4.2A8.5 8.5 0 1 1 20.5 12z"/></svg>';
   const IC_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21.5 3L10 13.5M21.5 3l-7 18-4.5-7.5L2.5 9z"/></svg>';
   const IC_REELS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M3 8.5h18M8 3l3 5.5M14 3l3 5.5"/><path d="M10 12v5l4.5-2.5z" fill="currentColor"/></svg>';
   const fmtN = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'K' : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K' : String(n);
@@ -2879,8 +2877,6 @@
         h('span', { class: 'rl-ic', html: icon }), n != null ? h('small', { text: fmtN(n) }) : null);
       const slide = h('section', { class: 'rl-slide' }, v, snd,
         h('div', { class: 'rl-side' },
-          act(IC_HEART, x.likes, 'Like on Instagram', { href: open }),
-          act(IC_COMMENT, x.comments, 'Comments on Instagram', { href: open }),
           act(IC_SEND, null, 'Share', { onclick: (e) => { e.stopPropagation(); sharePost(x); } })),
         h('div', { class: 'rl-info' },
           h('a', { class: 'rl-who', href: igProfile(x.u), target: '_blank', rel: 'noopener' }, avatar(x, 'rl-ava'), h('strong', { text: x.u })),
@@ -2919,10 +2915,8 @@
     const whenTxt = x.when && x.when >= todayISO() ? new Date(x.when + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
     const act = (icon, n, label, attrs) => h(attrs.href ? 'a' : 'button', { class: 'fp-act', 'aria-label': label, title: label, ...(attrs.href ? { target: '_blank', rel: 'noopener' } : { type: 'button' }), ...attrs },
       h('span', { class: 'fp-ic', html: icon }), n != null ? h('span', { text: fmtN(n) }) : null);
-    // Liking and commenting only work in Instagram itself – these open the post there.
+    // No likes or comments: just the caption, sharing and the way to Instagram.
     const bar = h('div', { class: 'fp-bar' },
-      act(IC_HEART, x.likes, 'Like on Instagram', { href: open }),
-      act(IC_COMMENT, x.comments, x.comments ? 'Read the comments on Instagram' : 'Comment on Instagram', { href: open }),
       act(IC_SEND, null, 'Share', { onclick: () => sharePost(x) }),
       (x.video && onReels) ? act(IC_REELS, null, 'Watch as reels', { onclick: onReels }) : null,
       h('a', { class: 'fp-ig', href: open, target: '_blank', rel: 'noopener', text: 'Open ↗' }));
@@ -3068,7 +3062,14 @@
           const seen = new Set(lastRes.posts.map((x) => x.permalink));
           const n = (res.posts || []).filter((x) => x.at >= since && !seen.has(x.permalink)).length;
           const next = res;
-          if (n) { fresh.hidden = false; fresh.textContent = '↑ ' + n + (n === 1 ? ' new post' : ' new posts') + ' – show'; fresh.onclick = () => { lastRes = next; fresh.hidden = true; draw(); showMissing(next); window.scrollTo({ top: 0, behavior: 'smooth' }); }; }
+          if (n) {
+            fresh.hidden = false; fresh.textContent = '↑ ' + (n === 1 ? '1 new post' : n + ' new posts');
+            const take = () => { lastRes = next; fresh.hidden = true; window.removeEventListener('scroll', atTop); draw(); showMissing(next); };
+            // Like Instagram: tap it to jump up to them; scrolling back to the top yourself shows them too.
+            const atTop = () => { if (!fresh.isConnected) return window.removeEventListener('scroll', atTop); if (window.scrollY < 60) take(); };
+            window.addEventListener('scroll', atTop, { passive: true });
+            fresh.onclick = () => { window.scrollTo({ top: 0, behavior: 'smooth' }); setTimeout(take, 350); };
+          }
           else {
             // Same posts: take the newer details (profile pictures, likes) and redraw only if something gained a picture.
             const byLink = new Map((next.posts || []).map((y) => [y.permalink, y]));
