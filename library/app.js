@@ -210,7 +210,8 @@
   document.addEventListener('pointerdown', prefetchMedia, { passive: true });
   document.addEventListener('mouseover', prefetchMedia, { passive: true });
 
-  async function refresh() {
+  // quiet: fetch the newest data but leave the page as it is (coming back to the app must not rebuild what you were looking at).
+  async function refresh(quiet) {
     if (!config) return;
     try {
       // All three at once (they used to wait for each other).
@@ -232,12 +233,13 @@
       if (ev) eventsData = ev;
       saveCache();
       // Don't rebuild an open post (it would jump back to the top); only refresh the list behind it.
-      if (route().kind === 'item' && document.querySelector('.sheet')) renderMain({ kind: 'home' });
+      if (quiet) { /* shown with the next page you open */ }
+      else if (route().kind === 'item' && document.querySelector('.sheet')) renderMain({ kind: 'home' });
       else render();
       schedulePoll();
       setTimeout(() => readNewVideos().catch(() => {}), 2000);
     } catch (e) {
-      toast(e.message === 'Failed to fetch' ? 'Offline – showing saved copy' : e.message);
+      if (!quiet) toast(e.message === 'Failed to fetch' ? 'Offline – showing saved copy' : e.message);
     }
   }
 
@@ -3386,6 +3388,15 @@
   }
   render();
   refresh();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
+  // Back in the app: load the newest data quietly, the page stays where you were.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refresh(true);
+    else try { sessionStorage.setItem('library-place', JSON.stringify({ hash: location.hash, y: window.scrollY, at: Date.now() })); } catch (e) { /* ignore */ }
+  });
+  // If the phone threw the page away meanwhile and it loads again: back to where you were.
+  try {
+    const p = JSON.parse(sessionStorage.getItem('library-place') || 'null');
+    if (p && p.hash === location.hash && p.y > 0 && Date.now() - p.at < 3 * 3600000) setTimeout(() => window.scrollTo(0, p.y), 300);
+  } catch (e) { /* ignore */ }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
