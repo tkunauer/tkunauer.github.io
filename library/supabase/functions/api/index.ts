@@ -2014,7 +2014,7 @@ async function discover(u: string): Promise<{ name: string; posts: IgPost[]; las
     return {
       u, code: codeOf(m.permalink || ""), permalink: m.permalink || "", at: Date.parse(m.timestamp) || 0,
       img, video: isVid ? (m.media_url || null) : (first?.media_type === "VIDEO" && !img ? first.media_url : null),
-      poster, reel: m.media_product_type === "REELS", text: String(m.caption || "").slice(0, 600),
+      poster, reel: m.media_product_type === "REELS", text: String(m.caption || "").slice(0, 5000),
       pic, name, likes: num(m.like_count), comments: num(m.comments_count),
       // A carousel: every picture/video of it, so you can swipe through in the feed.
       // deno-lint-ignore no-explicit-any
