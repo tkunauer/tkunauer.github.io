@@ -3146,7 +3146,7 @@
         remember(res);
         // Still at the top (just came in): simply show the newest. The button is only for posts that arrive while you scroll.
         if (!lastRes || !lastRes.posts.length || (window.scrollY < 120 && fresh.hidden)) {
-          const same = lastRes && lastRes.posts.length === (res.posts || []).length && lastRes.posts.every((x, n) => res.posts[n].permalink === x.permalink && !(!x.pic && res.posts[n].pic));
+          const same = lastRes && lastRes.posts.length === (res.posts || []).length && lastRes.posts.every((x, n) => res.posts[n].permalink === x.permalink && !(!x.pic && res.posts[n].pic) && (res.posts[n].text || '').length === (x.text || '').length);
           lastRes = res; if (!same) draw(); showMissing(res);
         } else {
           // Already showing the kept feed: offer the new posts instead of redrawing under your finger.
@@ -3164,7 +3164,7 @@
           else {
             // Same posts: take the newer details (profile pictures, likes) and redraw only if something gained a picture.
             const byLink = new Map((next.posts || []).map((y) => [y.permalink, y]));
-            const gained = lastRes.posts.some((x) => !x.pic && byLink.get(x.permalink) && byLink.get(x.permalink).pic);
+            const gained = lastRes.posts.some((x) => { const y = byLink.get(x.permalink); return y && ((!x.pic && y.pic) || (y.text || '').length > (x.text || '').length); });
             lastRes = { ...next, posts: lastRes.posts.map((x) => byLink.get(x.permalink) || x) };
             if (gained) draw();
           }
