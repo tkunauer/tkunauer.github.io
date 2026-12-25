@@ -20,7 +20,19 @@ def main():
     if not API or not CODE:
         print("LIBRARY_API / LIBRARY_CODE secrets are missing")
         return 1
-    todo = call("GET", "/thumbs/pending").get("items", [])
+    import time
+    start, done = time.time(), 0
+    # Batches of up to 150 until all are done (or 12 minutes are up).
+    while time.time() - start < 720:
+        todo = call("GET", "/thumbs/pending").get("items", [])
+        if not todo:
+            break
+        done += batch(todo)
+    print(f"{done} preview(s) made")
+    return 0
+
+
+def batch(todo):
     print(f"{len(todo)} cover(s) to shrink")
     if todo and subprocess.run(["which", "ffmpeg"], capture_output=True).returncode != 0:
         subprocess.run("sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1", shell=True, check=False)
@@ -40,8 +52,7 @@ def main():
                 done += 1
         except Exception as e:  # one broken picture must not stop the others
             print("a cover failed:", type(e).__name__)
-    print(f"{done} preview(s) made")
-    return 0
+    return done
 
 
 if __name__ == "__main__":
