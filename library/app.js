@@ -3047,7 +3047,8 @@
     list.insertBefore(fresh, chipsBox);
     // Show what's kept right away (minus accounts you removed since); accounts you added come with the refresh.
     if (kept) { const on = new Set(users); lastRes = { ...kept.res, posts: (kept.res.posts || []).filter((x) => on.has(x.u)) }; draw(); showMissing(kept.res); }
-    if (sameUsers && !(kept.res.pending && !lastRes.posts.length) && Date.now() - kept.at < 30 * 60000) return;
+    // Asking is cheap (the server answers from its cache), so a feed checks for new posts each time you open it.
+    if (sameUsers && !(kept.res.pending && !lastRes.posts.length) && Date.now() - kept.at < 2 * 60000) return;
     (async () => {
       for (let round = 0; round < 8; round++) {
         let res;
@@ -3056,8 +3057,11 @@
         if (location.hash !== startHash) return;
         if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
         remember(res);
-        if (!lastRes || !lastRes.posts.length) { lastRes = res; draw(); showMissing(res); }
-        else {
+        // Still at the top (just came in): simply show the newest. The button is only for posts that arrive while you scroll.
+        if (!lastRes || !lastRes.posts.length || (window.scrollY < 120 && fresh.hidden)) {
+          const same = lastRes && lastRes.posts.length === (res.posts || []).length && lastRes.posts.every((x, n) => res.posts[n].permalink === x.permalink && !(!x.pic && res.posts[n].pic));
+          lastRes = res; if (!same) draw(); showMissing(res);
+        } else {
           // Already showing the kept feed: offer the new posts instead of redrawing under your finger.
           const seen = new Set(lastRes.posts.map((x) => x.permalink));
           const n = (res.posts || []).filter((x) => x.at >= since && !seen.has(x.permalink)).length;
