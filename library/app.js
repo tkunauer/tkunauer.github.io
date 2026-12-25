@@ -1827,7 +1827,7 @@
   // A saved post: a compact row in the list view (more fits on the screen), a tile in the tile view.
   function itemCard(i, showPath) {
     // Lists and grids use the small preview when there is one for this cover (30 KB instead of 300).
-    const src = coverUrl(i.extra && i.extra.thumb_path && i.extra.thumb_of === i.cover_path ? i.extra.thumb_path : i.cover_path);
+    const src = thumbOf(i) || coverUrl(i.cover_path);
     const title = i.title || (isBusy(i) ? 'Reading the post…' : hostOf(i.url));
     const who = i.author ? '@' + i.author.replace(/^@/, '') : hostOf(i.url);
     const where = i.folder_id ? pathLabel(i.folder_id) + (i.auto_filed ? ' · sorted by AI' : '') : 'No topic yet';
@@ -1850,6 +1850,7 @@
         h('div', { class: 'sub', text: showPath ? where : who })));
   }
 
+  function thumbOf(i) { return i.extra && i.extra.thumb_path && i.extra.thumb_of === i.cover_path ? coverUrl(i.extra.thumb_path) : null; }
   function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } }
 
   /* ================================================================ *
@@ -2029,7 +2030,7 @@
     // An Instagram post looks like in the feed: profile, the picture or video right here, likes, the caption.
     if (i.source === 'instagram' && i.ig_code && !isDemo()) {
       const u = String(i.author || '').replace(/^@/, '') || 'instagram';
-      const base = { u, code: i.ig_code, permalink: i.url, at: Date.parse(i.created_at) || Date.now(), img: src || null, video: null, poster: null,
+      const base = { u, code: i.ig_code, permalink: i.url, at: Date.parse(i.created_at) || Date.now(), img: src || null, thumb: thumbOf(i), video: null, poster: null,
         reel: /\/reels?\//.test(i.url || ''), text: i.caption || '', pic: null, likes: null, comments: null };
       const side = h('div', { class: 'detail-side detail-post' });
       const show = (x) => { side.textContent = ''; const c = feedPostCard(x, '', null, false, x.video ? () => openReels([x], 0) : null); c.querySelector('.fp-who small').textContent = 'Saved post'; side.append(c); };
@@ -2043,7 +2044,7 @@
         // A reel Instagram hands out no file for (licensed music): it only plays on Instagram – say so on our picture.
         if (m && m.found && !m.video && !m.slides && (base.reel || m.reel)) { show({ ...base, img: base.img || m.image || null, pic: m.pic || null, likes: m.likes, comments: m.comments, note: 'Instagram only plays this reel in its own app (licensed music) – tap to watch it there.' }); return; }
         if (!m || !m.found) { show(base.img && !base.reel && m && 'carousel' in m && !m.carousel ? { ...base, pic: (m && m.pic) || null } : { ...base, img: null, poster: base.img || 'x', reel: base.reel, pic: (m && m.pic) || null }); return; }
-        show({ ...base, img: m.slides ? null : (m.video ? null : (m.image || base.img)), video: m.video || null, poster: m.poster || base.img,
+        show({ ...base, img: m.slides ? null : (m.video ? null : (base.img || m.image)), video: m.video || null, poster: m.poster || base.img,
           reel: base.reel || !!m.reel, pic: m.pic || null, likes: m.likes, comments: m.comments, slides: m.slides || undefined });
       }).catch(() => {});
     }
@@ -2957,7 +2958,9 @@
     const fail = (box) => box.replaceWith(x.code ? igPlayer(x) : embedPh(x, open));
     const media = (x.slides && x.slides.length > 1) ? carousel(x.slides, open)
       : x.img
-      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }),
+      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: x.thumb ? 'eager' : 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
+          // The small preview shows at once; the sharp picture replaces it as soon as it's there.
+          style: x.thumb ? 'background:center/cover no-repeat url("' + x.thumb + '")' : null }),
         x.note ? h('span', { class: 'fp-note', text: x.note }) : null)
       : x.video
         ? autoVideo(x.video, x.poster, 'fp-media fp-vid', fail)
