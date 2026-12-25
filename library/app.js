@@ -2895,13 +2895,8 @@
   }
   const SND_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>';
   const SND_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>';
-  const IC_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21.5 3L10 13.5M21.5 3l-7 18-4.5-7.5L2.5 9z"/></svg>';
   const IC_REELS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M3 8.5h18M8 3l3 5.5M14 3l3 5.5"/><path d="M10 12v5l4.5-2.5z" fill="currentColor"/></svg>';
   const fmtN = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'K' : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K' : String(n);
-  const sharePost = async (x) => {
-    try { if (navigator.share) { await navigator.share({ url: x.permalink, title: '@' + x.u }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
-    try { await navigator.clipboard.writeText(x.permalink); toast('Link copied'); } catch (_) { prompt('Link to the post', x.permalink); }
-  };
   const hueOf = (u) => { let hue = 0; for (const ch of u) hue = (hue * 31 + ch.charCodeAt(0)) % 360; return hue; };
   // The round profile picture (a coloured letter when there is none or it doesn't load).
   function avatar(x, cls) {
@@ -2959,11 +2954,10 @@
         h('span', { class: 'rl-ic', html: icon }), n != null ? h('small', { text: fmtN(n) }) : null);
       const slide = h('section', { class: 'rl-slide' }, v, snd,
         h('div', { class: 'rl-side' },
-          act(IC_SEND, null, 'Share', { onclick: (e) => { e.stopPropagation(); sharePost(x); } })),
+          null),
         h('div', { class: 'rl-info' },
           h('a', { class: 'rl-who', href: igProfile(x.u), target: '_blank', rel: 'noopener' }, avatar(x, 'rl-ava'), h('strong', { text: x.u })),
-          cap,
-          h('a', { class: 'rl-ig', href: open, target: '_blank', rel: 'noopener', text: 'Open in Instagram ↗' })));
+          cap));
       slide.addEventListener('click', () => { feedSound = v.muted; playV(v, feedSound); });
       v.addEventListener('error', () => { slide.classList.add('broken'); }, { once: true });
       track.append(slide);
@@ -3004,11 +2998,8 @@
     const whenTxt = x.when && x.when >= todayISO() ? new Date(x.when + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
     const act = (icon, n, label, attrs) => h(attrs.href ? 'a' : 'button', { class: 'fp-act', 'aria-label': label, title: label, ...(attrs.href ? { target: '_blank', rel: 'noopener' } : { type: 'button' }), ...attrs },
       h('span', { class: 'fp-ic', html: icon }), n != null ? h('span', { text: fmtN(n) }) : null);
-    // No likes or comments: just the caption, sharing and the way to Instagram.
-    const bar = h('div', { class: 'fp-bar' },
-      act(IC_SEND, null, 'Share', { onclick: () => sharePost(x) }),
-      (x.video && onReels) ? act(IC_REELS, null, 'Watch as reels', { onclick: onReels }) : null,
-      h('a', { class: 'fp-ig', href: open, target: '_blank', rel: 'noopener', text: 'Open ↗' }));
+    // Just the caption: no likes, comments, sharing or Instagram link (the picture itself still opens the post there).
+    const bar = (x.video && onReels) ? h('div', { class: 'fp-bar' }, act(IC_REELS, null, 'Watch as reels', { onclick: onReels })) : null;
     return h('article', { class: 'fp-card' + (offTopic ? ' off' : '') },
       h('header', { class: 'fp-head' },
         h('a', { class: 'fp-prof', href: igProfile(x.u), target: '_blank', rel: 'noopener', title: 'Open @' + x.u + ' on Instagram' },
