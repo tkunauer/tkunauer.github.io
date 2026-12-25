@@ -2800,7 +2800,7 @@
   function carousel(slides, open) {
     const track = h('div', { class: 'fp-track' }, slides.map((sl) => h('div', { class: 'fp-slide' },
       sl.video ? autoVideo(sl.video, sl.poster, 'fp-svid', (box) => box.replaceWith(h('a', { class: 'fp-svid-off', href: open, target: '_blank', rel: 'noopener', text: '▶ Watch on Instagram' })))
-        : h('a', { href: open, target: '_blank', rel: 'noopener', draggable: 'false' }, h('img', { src: sl.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', draggable: 'false' })))));
+        : h('a', { href: open, target: '_blank', rel: 'noopener', draggable: 'false' }, aheadImg(sl.img, { referrerpolicy: 'no-referrer', draggable: 'false' })))));
     const count = h('span', { class: 'fp-count', text: '1/' + slides.length });
     const dots = h('div', { class: 'fp-dots' }, slides.map((_, i) => h('span', { class: i ? '' : 'on' })));
     const at = () => Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
@@ -2830,10 +2830,37 @@
     // Plays once most of it is in view – or, for a reel taller than the screen, once it fills most of the screen.
     const screen = (e.rootBounds && e.rootBounds.height) || window.innerHeight;
     const seen = e.isIntersecting && (e.intersectionRatio >= 0.6 || e.intersectionRect.height >= screen * 0.5);
+    if (seen) v.dataset.onscreen = '1'; else delete v.dataset.onscreen;
     if (seen && !reelsOpen && !v.dataset.held) playV(v, feedSound); else if (!v.paused) v.pause();
   }), { threshold: [0, 0.15, 0.3, 0.45, 0.6, 0.8] }) : null;
   // Leaving the page: stop what's still playing.
   window.addEventListener('hashchange', () => setTimeout(() => autoVids.forEach((v) => { if (!v.isConnected) { v.pause(); autoIO && autoIO.unobserve(v); autoVids.delete(v); } }), 0));
+  // Loading ahead: pictures and videos start loading while they're still a screen or two away (below, or the next
+  // slides of a carousel to the right), so they're there when you get to them – Safari's own "lazy" waits too long.
+  let warming = 0;
+  const warm = (v) => {
+    v.preload = 'auto';
+    // Safari on the iPhone ignores preload: play it muted for a moment, which fills the buffer, then stop.
+    if (warming >= 2 || !v.paused || v.dataset.warm) return;
+    v.dataset.warm = '1'; warming++;
+    const done = () => { warming = Math.max(0, warming - 1); };
+    const p = v.play();
+    const stop = () => { if (!v.dataset.onscreen) v.pause(); done(); };
+    if (p && p.then) p.then(() => setTimeout(stop, 400), done); else done();
+  };
+  const aheadIO = 'IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
+    if (!e.isIntersecting) return;
+    const el = e.target;
+    aheadIO.unobserve(el);
+    if (el.tagName === 'IMG' && el.dataset.src) { el.src = el.dataset.src; delete el.dataset.src; }
+    else if (el.tagName === 'VIDEO') warm(el);
+  }), { rootMargin: '0px 300% 180% 0px' }) : null;
+  function aheadImg(src, attrs) {
+    if (!aheadIO) return h('img', { src, alt: '', decoding: 'async', ...attrs });
+    const img = h('img', { 'data-src': src, alt: '', decoding: 'async', ...attrs });
+    aheadIO.observe(img);
+    return img;
+  }
   function autoVideo(src, poster, cls, onFail) {
     const v = h('video', { class: 'fp-auto', src, poster: poster || undefined, muted: true, loop: true, playsinline: true, 'webkit-playsinline': true, preload: 'metadata', referrerpolicy: 'no-referrer' });
     v.muted = true; v.defaultMuted = true;
@@ -2863,6 +2890,7 @@
     v.addEventListener('error', () => { autoIO && autoIO.unobserve(v); autoVids.delete(v); if (onFail) onFail(box); }, { once: true });
     autoVids.add(v);
     if (autoIO) autoIO.observe(v); else v.controls = true;
+    if (aheadIO) aheadIO.observe(v);
     return box;
   }
   const SND_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>';
@@ -2946,7 +2974,12 @@
     track.scrollTop = start * track.clientHeight;
     io = 'IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
       const v = e.target;
-      if (e.isIntersecting && e.intersectionRatio >= 0.6) { v.preload = 'auto'; playV(v, feedSound); } else { v.pause(); }
+      if (e.isIntersecting && e.intersectionRatio >= 0.6) {
+        v.preload = 'auto'; playV(v, feedSound);
+        const next = v.closest('.rl-slide') && v.closest('.rl-slide').nextElementSibling;
+        const nv = next && next.querySelector('video');
+        if (nv) nv.preload = 'auto';
+      } else { v.pause(); }
     }), { root: track, threshold: [0, 0.6] }) : null;
     track.querySelectorAll('video').forEach((v) => io ? io.observe(v) : (v.controls = true));
   }
@@ -2958,7 +2991,7 @@
     const fail = (box) => box.replaceWith(x.code ? igPlayer(x) : embedPh(x, open));
     const media = (x.slides && x.slides.length > 1) ? carousel(x.slides, open)
       : x.img
-      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, h('img', { src: x.img, alt: '', loading: x.thumb ? 'eager' : 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
+      ? h('a', { class: 'fp-media', href: open, target: '_blank', rel: 'noopener' }, (x.thumb ? (a) => h('img', { src: x.img, alt: '', decoding: 'async', ...a }) : (a) => aheadImg(x.img, a))({ referrerpolicy: 'no-referrer',
           // The small preview shows at once; the sharp picture replaces it as soon as it's there.
           style: x.thumb ? 'background:center/cover no-repeat url("' + x.thumb + '")' : null }),
         x.note ? h('span', { class: 'fp-note', text: x.note }) : null)

@@ -2183,11 +2183,22 @@ async function itemMedia(id: string) {
   return v;
 }
 
+/** The post as the feeds already loaded it (accounts in a feed or on the map): no need to ask Instagram again. */
+async function fromIgCache(u: string, code: string | null) {
+  if (!code) return null;
+  const { data } = await raw.from("ig_cache").select("at,posts").eq("username", u).maybeSingle();
+  if (!data || Date.now() - Date.parse(data.at) > 6 * 3600 * 1000) return null;
+  const p = ((data.posts ?? []) as IgPost[]).find((x) => x.code === code || codeOf(x.permalink || "") === code);
+  if (!p || (!p.img && !p.video && !p.slides?.length)) return null;
+  return { caption: null, image: p.img || p.poster || null, video: p.video, poster: p.poster ?? null, reel: p.reel, likes: p.likes ?? null, comments: p.comments ?? null,
+    pic: p.pic ?? igPics.get(u) ?? null, slides: p.slides && p.slides.length > 1 ? p.slides : null };
+}
+
 async function itemMediaFresh(id: string) {
   const { data: item } = await db.from("items").select("source,author,ig_code").eq("id", id).maybeSingle();
   if (!item || item.source !== "instagram" || !item.author) return { found: false };
   const u = String(item.author).replace(/^@/, "");
-  const m = await igPostByCode(u, item.ig_code).catch(() => null);
+  const m = await fromIgCache(u, item.ig_code).catch(() => null) ?? await igPostByCode(u, item.ig_code).catch(() => null);
   if (m) { const { caption: _c, ...rest } = m; return { found: true, ...rest }; }
   // Older posts (the API lists only the latest 50) or private/personal accounts: Instagram's public embed page.
   const e = item.ig_code ? await embedMedia(item.ig_code) : null;
