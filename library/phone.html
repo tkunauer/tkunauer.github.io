@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Library – phone preview</title>
+<meta name="robots" content="noindex">
+<style>
+  :root { color-scheme: light dark; --bg: #e9e6df; --text: #1f1f1d; --muted: #6b6a66; --panel: #fff; --line: #d8d4cb; --accent: #2f6f5e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111110; --text: #eceae4; --muted: #9b998f; --panel: #1d1d1b; --line: #33322e; --accent: #8cc7b3; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header strong { font-size: 15px; margin-right: 6px; }
+  select, button, input { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  input { width: 190px; border-radius: 10px; }
+  label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .note { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12.5px; }
+  main { display: flex; flex-wrap: wrap; justify-content: center; gap: 40px; padding: 28px 18px 60px; }
+  .device { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .device small { color: var(--muted); }
+  /* The phone: rounded body, a status bar with the time (the app's own top area starts below it, as on an iPhone). */
+  .phone { position: relative; padding: 12px; border-radius: 56px; background: #0b0b0b; box-shadow: 0 0 0 2px #3a3a3a, 0 30px 60px rgba(0,0,0,.35); }
+  .screen { position: relative; overflow: hidden; border-radius: 44px; background: #000; display: flex; flex-direction: column; }
+  .status { flex: none; height: var(--top); display: flex; align-items: center; justify-content: space-between; padding: 0 30px; font-weight: 600; font-size: 15px; color: #fff; background: #000; }
+  .status .island { width: 118px; height: 34px; border-radius: 20px; background: #000; box-shadow: inset 0 0 0 1px #1a1a1a; }
+  .status.light { color: #000; background: #f7f5f0; }
+  .status.notch .island { width: 160px; height: 30px; border-radius: 0 0 18px 18px; margin-top: -14px; }
+  .status.plain .island { display: none; }
+  iframe { flex: 1; width: 100%; border: 0; display: block; background: #fff; }
+  .home { position: absolute; left: 50%; bottom: 20px; width: 134px; height: 5px; margin-left: -67px; border-radius: 3px; background: rgba(255,255,255,.75); pointer-events: none; z-index: 3; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Phone preview</strong>
+  <label>Device
+    <select id="device">
+      <option value="393x852x59x1">iPhone 15 / 16 (393 × 852)</option>
+      <option value="430x932x59x1">iPhone 15 / 16 Pro Max (430 × 932)</option>
+      <option value="375x812x47x2">iPhone 12 mini / 13 mini (375 × 812)</option>
+      <option value="375x667x20x0">iPhone SE (375 × 667)</option>
+    </select>
+  </label>
+  <label>Page <input id="page" value="#/" spellcheck="false" aria-label="Page to open, e.g. #/feeds"></label>
+  <button id="go" type="button">Open</button>
+  <button id="reload" type="button">Reload</button>
+  <button id="two" type="button" aria-pressed="false">Two phones</button>
+  <p class="note">Shows the Library at the size of an iPhone screen, with the same connection as in this browser. It's Chrome, not Safari: layout and behaviour match, but Safari-only quirks (memory limits, video autoplay rules) can still differ – check those on the phone now and then.</p>
+</header>
+<main id="main"></main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const base = new URL('./index.html', location.href).href;
+  const saved = JSON.parse(localStorage.getItem('library.phone') || '{}');
+  if (saved.device) $('device').value = saved.device;
+  if (saved.page) $('page').value = saved.page;
+  let two = !!saved.two;
+
+  function phone(spec, hash) {
+    const [w, hgt, top, kind] = spec.split('x').map(Number);
+    const wrap = document.createElement('div');
+    wrap.className = 'device';
+    const body = document.createElement('div');
+    body.className = 'phone';
+    const screen = document.createElement('div');
+    screen.className = 'screen';
+    screen.style.width = w + 'px';
+    screen.style.height = hgt + 'px';
+    screen.style.setProperty('--top', top + 'px');
+    if (kind === 0) screen.style.borderRadius = '6px';
+    const status = document.createElement('div');
+    status.className = 'status' + (kind === 2 ? ' notch' : kind === 0 ? ' plain' : '');
+    const now = new Date();
+    status.innerHTML = '<span>' + now.getHours() + ':' + String(now.getMinutes()).padStart(2, '0') + '</span><span class="island"></span><span>5G ▮</span>';
+    const frame = document.createElement('iframe');
+    frame.title = 'Library on a phone';
+    frame.src = base + (hash && hash.startsWith('#') ? hash : '#/');
+    screen.append(status, frame);
+    if (kind !== 0) { const bar = document.createElement('span'); bar.className = 'home'; screen.append(bar); }
+    body.append(screen);
+    const label = document.createElement('small');
+    label.textContent = $('device').selectedOptions[0].textContent;
+    wrap.append(body, label);
+    return wrap;
+  }
+
+  function draw() {
+    const spec = $('device').value, hash = $('page').value.trim() || '#/';
+    localStorage.setItem('library.phone', JSON.stringify({ device: spec, page: hash, two }));
+    $('two').setAttribute('aria-pressed', String(two));
+    $('main').replaceChildren(phone(spec, hash), ...(two ? [phone(spec, '#/feeds')] : []));
+  }
+
+  $('device').addEventListener('change', draw);
+  $('go').addEventListener('click', draw);
+  $('page').addEventListener('keydown', (e) => { if (e.key === 'Enter') draw(); });
+  $('reload').addEventListener('click', () => document.querySelectorAll('iframe').forEach((f) => f.contentWindow.location.reload()));
+  $('two').addEventListener('click', () => { two = !two; draw(); });
+  draw();
+</script>
+</body>
+</html>
