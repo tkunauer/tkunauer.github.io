@@ -3109,22 +3109,13 @@
     const status = h('p', { class: 'hint', text: users.length ? 'Loading ' + users.length + ' accounts…' : 'No accounts in this feed yet.' });
     const posts = h('div', { class: 'feed-posts' });
     const miss = h('div');
-    const chipsBox = h('div', { class: 'chips scroll feed-kinds' });
+    const chipsBox = h('div'); // where the “new posts” pill goes
     list.append(chipsBox, status, posts, miss);
     if (!users.length) return;
     const since = Date.now() - 21 * 86400000;
     const startHash = location.hash;
-    // Kinds of posts Claude found – the filter chips above the feed.
-    const KINDS = [
-      { id: 'dates', label: 'Coming up', test: (x) => x.when && x.when >= todayISO() },
-      { id: 'popup', label: 'Pop-ups & openings', test: (x) => x.cat === 'popup' || x.cat === 'opening' },
-      { id: 'event', label: 'Events', test: (x) => x.cat === 'event' || x.cat === 'nightlife' },
-      { id: 'food', label: 'Food', test: (x) => x.cat === 'food' || x.cat === 'recipe' },
-      { id: 'art', label: 'Art & culture', test: (x) => x.cat === 'art' || x.cat === 'culture' },
-      { id: 'news', label: 'News', test: (x) => x.cat === 'news' },
-      { id: 'tips', label: 'Tips & travel', test: (x) => x.cat === 'tips' || x.cat === 'travel' },
-    ];
-    let kind = 'all', showHidden = false, lastRes = null;
+    // No filter chips: the feed is simply every post of the last three weeks, newest first.
+    let showHidden = false, lastRes = null;
     // Feeds have no AI any more: every post of the accounts you picked is shown.
     const fits = () => true;
     const draw = () => {
@@ -3132,20 +3123,11 @@
       const recent = (res.posts || []).filter((x) => x.at >= since || (x.when && x.when >= todayISO()));
       const shown = recent.filter((x) => showHidden || fits(x));
       const hiddenN = recent.length - recent.filter(fits).length;
-      const k = KINDS.find((q) => q.id === kind);
-      let ps = k ? shown.filter(k.test) : shown;
-      if (kind === 'dates') ps = [...ps].sort((a, b) => a.when.localeCompare(b.when) || b.at - a.at);
-      chipsBox.textContent = '';
-      const counts = KINDS.map((q) => [q, shown.filter(q.test).length]).filter(([, n]) => n);
-      if (counts.length) chipsBox.append(
-        h('button', { type: 'button', class: 'chip' + (kind === 'all' ? ' on' : ''), text: 'All · ' + shown.length, onclick: () => { kind = 'all'; draw(); } }),
-        ...counts.map(([q, n]) => h('button', { type: 'button', class: 'chip' + (kind === q.id ? ' on' : ''), text: q.label + ' · ' + n, onclick: () => { kind = q.id; draw(); } })));
+      const ps = shown;
       posts.textContent = '';
       // Every video of this view, newest first, for the full-screen reels.
       const vids = ps.filter((x) => x.video && !(x.slides && x.slides.length > 1));
-      let lastDay = '';
       ps.forEach((x) => {
-        if (kind === 'dates' && x.when !== lastDay) { lastDay = x.when; posts.append(h('div', { class: 'feed-day', text: dayLabel(x.when) })); }
         const vi = vids.indexOf(x);
         posts.append(feedPostCard(x, topic, async () => {
           if (!confirm('Remove @' + x.u + ' from ' + topic + (city ? ' · ' + city : '') + '?')) return;
@@ -3153,7 +3135,7 @@
         }, !fits(x), vi >= 0 ? () => openReels(vids, vi) : null));
       });
       status.textContent = '';
-      if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing here' }), kind === 'all' ? 'No posts in the last 21 days.' : 'Nothing of this kind right now.'));
+      if (!ps.length && !res.pending) posts.append(h('div', { class: 'empty' }, h('strong', { text: 'Nothing here' }), 'No posts in the last 21 days.'));
       if (hiddenN) posts.append(h('button', { type: 'button', class: 'feed-hidden', text: showHidden ? 'Hide the ' + hiddenN + ' posts that don’t fit ' + topic : hiddenN + ' posts didn’t fit ' + topic + ' – show them', onclick: () => { showHidden = !showHidden; draw(); } }));
     };
     // The feed is kept on this device: it shows at once, and is refreshed quietly at most every 30 minutes.
