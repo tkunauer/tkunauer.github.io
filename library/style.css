@@ -782,3 +782,6 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 .acct-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .acct-head .section-title { margin: 0; }
 .acct-close { width: 32px; height: 32px; font-size: 14px; }
+
+/* On the phone the top bar is solid: a blurred bar over playing videos costs the iPhone a lot of memory. */
+@media (max-width: 700px) { .topbar { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg); } }

@@ -234,6 +234,7 @@
       saveCache();
       // Don't rebuild an open post (it would jump back to the top); only refresh the list behind it.
       if (quiet) { /* shown with the next page you open */ }
+      else if (document.body.classList.contains('nav-open')) { renderAfterNav = true; /* drawn when the menu closes (or with the page you pick) */ }
       else if (route().kind === 'item' && document.querySelector('.sheet')) renderMain({ kind: 'home' });
       else render();
       schedulePoll();
@@ -499,17 +500,27 @@
           h('span', { class: 'nav-label', text: chrome ? 'Instagram' : 'Instagram Focus' })),
         h('button', { class: 'nav-item', type: 'button', onclick: () => { closeNav(); openSettings(); } }, h('span', { class: 'li', html: ICON.gear, 'aria-hidden': 'true' }), h('span', { class: 'nav-label', text: 'Settings' }))));
   }
-  function closeNav() { document.body.classList.remove('nav-open'); }
+  let renderAfterNav = false;
+  function closeNav() {
+    const was = document.body.classList.contains('nav-open');
+    document.body.classList.remove('nav-open');
+    if (was && renderAfterNav) { renderAfterNav = false; setTimeout(() => { if (!document.body.classList.contains('nav-open')) render(); }, 0); }
+  }
   function toggleNav() {
     if (wide()) {
       const hidden = !document.body.classList.contains('nav-hidden');
       document.body.classList.toggle('nav-hidden', hidden); store.set(NAV_HIDE_KEY, hidden);
-    } else document.body.classList.toggle('nav-open');
+    } else {
+      const open = document.body.classList.toggle('nav-open');
+      // Videos behind the menu stop (several playing under the sliding menu could turn the screen white).
+      if (open) autoVids.forEach((v) => { if (!v.paused) v.pause(); });
+    }
   }
   document.body.classList.toggle('nav-hidden', !!store.get(NAV_HIDE_KEY, false));
 
   function renderMain(r) {
     app.textContent = '';
+    renderAfterNav = false; // this draw already uses the newest data
     closeNav();
     const folder = r.kind === 'folder' && r.id ? byId().get(r.id) : null;
     const isInbox = r.kind === 'inbox';
@@ -2803,7 +2814,7 @@
   function carousel(slides, open) {
     const track = h('div', { class: 'fp-track' }, slides.map((sl) => h('div', { class: 'fp-slide' },
       sl.video ? autoVideo(sl.video, sl.poster, 'fp-svid', (box) => box.replaceWith(h('a', { class: 'fp-svid-off', href: open, target: '_blank', rel: 'noopener', text: '▶ Watch on Instagram' })))
-        : h('a', { href: open, target: '_blank', rel: 'noopener', draggable: 'false' }, aheadImg(sl.img, { referrerpolicy: 'no-referrer', draggable: 'false' })))));
+        : h('a', { href: open, target: '_blank', rel: 'noopener', draggable: 'false' }, aheadImg(sl.img, { referrerpolicy: 'no-referrer', draggable: 'false' }, true)))));
     const count = h('span', { class: 'fp-count', text: '1/' + slides.length });
     const dots = h('div', { class: 'fp-dots' }, slides.map((_, i) => h('span', { class: i ? '' : 'on' })));
     const at = () => Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
@@ -2819,13 +2830,19 @@
     };
     let t; track.addEventListener('scroll', () => { clearTimeout(t); t = setTimeout(sync, 60); }, { passive: true });
     prev.hidden = true;
+    if (aheadIO) aheadIO.observe(track); else track.querySelectorAll('img[data-src]').forEach((im) => { im.src = im.dataset.src; });
     return h('div', { class: 'fp-media fp-car' }, track, count, prev, next, dots);
   }
 
   // Videos in the feed play muted while they're on screen and pause when you scroll on – tap for sound.
   let feedSound = false, reelsOpen = false;
   const autoVids = new Set();
-  const playV = (v, loud) => { v.muted = !loud; const p = v.play(); if (p) p.catch(() => { if (!v.muted) { v.muted = true; v.play().catch(() => {}); } }); };
+  // Only one video plays at a time: the iPhone stalls (or runs out of memory) with several at once.
+  const playV = (v, loud) => {
+    autoVids.forEach((o) => { if (o !== v && !o.paused && !(reelsOpen && !o.closest('.rl-slide'))) o.pause(); });
+    if (v.dataset.src) { v.src = v.dataset.src; delete v.dataset.src; }
+    v.muted = !loud; const p = v.play(); if (p) p.catch(() => { if (!v.muted) { v.muted = true; v.play().catch(() => {}); } });
+  };
   const autoIO = 'IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
     const v = e.target;
     if (!v.isConnected) { autoIO.unobserve(v); autoVids.delete(v); v.pause(); return; }
@@ -2842,9 +2859,10 @@
   // slides of a carousel to the right), so they're there when you get to them – Safari's own "lazy" waits too long.
   let warming = 0;
   const warm = (v) => {
+    if (v.dataset.src) { v.src = v.dataset.src; delete v.dataset.src; }
     v.preload = 'auto';
     // Safari on the iPhone ignores preload: play it muted for a moment, which fills the buffer, then stop.
-    if (warming >= 2 || !v.paused || v.dataset.warm) return;
+    if (warming >= 1 || !v.paused || v.dataset.warm || v.closest('.fp-track')) return;
     v.dataset.warm = '1'; warming++;
     const done = () => { warming = Math.max(0, warming - 1); };
     const p = v.play();
@@ -2855,15 +2873,24 @@
     if (!e.isIntersecting) return;
     const el = e.target;
     aheadIO.unobserve(el);
-    if (el.tagName === 'IMG' && el.dataset.src) { el.src = el.dataset.src; delete el.dataset.src; }
+    if (el.classList.contains('fp-track')) el.querySelectorAll('img[data-src]').forEach((im) => { im.src = im.dataset.src; delete im.dataset.src; });
+    else if (el.tagName === 'IMG' && el.dataset.src) { el.src = el.dataset.src; delete el.dataset.src; }
     else if (el.tagName === 'VIDEO') warm(el);
-  }), { rootMargin: '0px 300% 180% 0px' }) : null;
-  function aheadImg(src, attrs) {
+  }), { rootMargin: '0px 0px 180% 0px' }) : null;
+  function aheadImg(src, attrs, inCarousel) {
     if (!aheadIO) return h('img', { src, alt: '', decoding: 'async', ...attrs });
     const img = h('img', { 'data-src': src, alt: '', decoding: 'async', ...attrs });
-    aheadIO.observe(img);
+    if (!inCarousel) aheadIO.observe(img);
     return img;
   }
+  // Videos far away (2–3 screens) give back their memory and load again when you come near:
+  // dozens of loaded videos make the iPhone drop the page (black or white screen).
+  const farIO = 'IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
+    const v = e.target;
+    if (!v.isConnected) { farIO.unobserve(v); return; }
+    if (e.isIntersecting) { if (v.dataset.src) { v.src = v.dataset.src; delete v.dataset.src; } }
+    else if (v.getAttribute('src')) { v.pause(); v.dataset.src = v.getAttribute('src'); v.removeAttribute('src'); v.load(); delete v.dataset.warm; }
+  }), { rootMargin: '250% 100% 250% 100%' }) : null;
   function autoVideo(src, poster, cls, onFail) {
     const v = h('video', { class: 'fp-auto', src, poster: poster || undefined, muted: true, loop: true, playsinline: true, 'webkit-playsinline': true, preload: 'metadata', referrerpolicy: 'no-referrer' });
     v.muted = true; v.defaultMuted = true;
@@ -2890,10 +2917,15 @@
     };
     box.addEventListener('click', toggle);
     box.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') toggle(e); });
-    v.addEventListener('error', () => { autoIO && autoIO.unobserve(v); autoVids.delete(v); if (onFail) onFail(box); }, { once: true });
+    v.addEventListener('error', () => { if (!v.getAttribute('src')) return; autoIO && autoIO.unobserve(v); autoVids.delete(v); if (onFail) onFail(box); });
+    // Stuck while playing (the phone's network hiccuped): nudge it once it's been waiting a few seconds.
+    let stuck;
+    v.addEventListener('waiting', () => { clearTimeout(stuck); stuck = setTimeout(() => { if (v.isConnected && !v.paused && v.readyState < 3) { const t = v.currentTime; v.addEventListener('loadedmetadata', () => { try { v.currentTime = t; } catch (_) { /* ignore */ } }, { once: true }); v.load(); v.play().catch(() => {}); } }, 4000); });
+    v.addEventListener('playing', () => clearTimeout(stuck));
     autoVids.add(v);
     if (autoIO) autoIO.observe(v); else v.controls = true;
     if (aheadIO) aheadIO.observe(v);
+    if (farIO) farIO.observe(v);
     return box;
   }
   const SND_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>';
@@ -2913,9 +2945,18 @@
   // Reels Instagram doesn't hand out as a file (licensed music): its own player, cut down to just the video –
   // no header, no like bar. It loads when it comes near the screen and starts with one tap (Instagram allows no autoplay there).
   function igPlayer(x) {
-    return h('div', { class: 'fp-media fp-igv' },
+    const box = h('div', { class: 'fp-media fp-igv' },
       h('iframe', { src: 'https://www.instagram.com/' + (x.reel ? 'reel' : 'p') + '/' + x.code + '/embed/', loading: 'lazy', scrolling: 'no',
         allow: 'autoplay; encrypted-media; fullscreen; picture-in-picture', allowfullscreen: true, title: 'Reel by @' + x.u }));
+    // The embed shows the post at its own shape (at most a bit taller than 4:5): measure it from the cover picture.
+    const shape = x.poster || x.img;
+    if (shape && shape !== 'x') {
+      const im = new Image();
+      im.referrerPolicy = 'no-referrer';
+      im.onload = () => { if (im.naturalWidth) box.style.paddingBottom = 'calc(' + Math.min(124, (im.naturalHeight / im.naturalWidth) * 100).toFixed(2) + '% - 6px)'; };
+      im.src = shape;
+    }
+    return box;
   }
   function embedPh(x, open) {
     if (!x.code) return h('a', { class: 'fp-media fp-ph', style: '--h:' + hueOf(x.u), href: open, target: '_blank', rel: 'noopener' },
@@ -3001,6 +3042,9 @@
       : x.video
         ? autoVideo(x.video, x.poster, 'fp-media fp-vid', fail)
         : (x.code && (x.reel || x.poster)) ? igPlayer(x) : embedPh(x, open);
+    // A picture whose Instagram link has run out: Instagram's own view of the post instead of an empty box.
+    const pic = media.tagName === 'A' && media.querySelector('img');
+    if (pic && x.code) pic.addEventListener('error', () => { if (media.isConnected) media.replaceWith(igPlayer({ ...x, poster: null, img: null })); }, { once: true });
     const text = (x.text || '').trim();
     const cap = text ? h('p', { class: 'fp-text' }, h('a', { class: 'fp-cap-u', href: igProfile(x.u), target: '_blank', rel: 'noopener', text: x.u }), ' ', text) : null;
     // “more” whenever the caption is cut off (long text or many short lines), like on Instagram.
@@ -3049,12 +3093,15 @@
       render();
     };
     const addIn = h('input', { type: 'text', placeholder: '@account', 'aria-label': 'Instagram account to add', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+    const addBtn2 = h('button', { type: 'submit', text: '＋ Add' });
     const addForm = h('form', { class: 'feed-add', onkeydown: (e) => { if (e.key === 'Escape') { showAdd(false); addBtn.focus(); } }, onsubmit: async (e) => {
       e.preventDefault();
       const u = addIn.value.trim().toLowerCase().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//, '').replace(/\/.*$/, '');
       if (!/^[a-z0-9._]{1,30}$/.test(u)) return toast('That isn’t an Instagram name');
-      try { await editUser(u, true); } catch (err) { toast(err.message); }
-    } }, addIn, h('button', { type: 'submit', text: '＋ Add' }));
+      if (addBtn2.disabled) return;
+      addBtn2.disabled = true; addIn.disabled = true; addBtn2.textContent = 'Adding…';
+      try { await editUser(u, true); } catch (err) { toast(err.message); addBtn2.disabled = false; addIn.disabled = false; addBtn2.textContent = '＋ Add'; }
+    } }, addIn, addBtn2);
     addForm.hidden = !!users.length;
     const showAdd = (on) => { addForm.hidden = !on; addBtn.setAttribute('aria-expanded', String(on)); if (on) addIn.focus(); };
     list.append(addForm);
@@ -3482,6 +3529,7 @@
   refresh();
   // Back in the app: load the newest data quietly, the page stays where you were.
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') autoVids.forEach((v) => { if (!v.paused) v.pause(); });
     if (document.visibilityState === 'visible') refresh(true);
     else try { sessionStorage.setItem('library-place', JSON.stringify({ hash: location.hash, y: window.scrollY, at: Date.now() })); } catch (e) { /* ignore */ }
   });
