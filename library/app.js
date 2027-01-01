@@ -1374,7 +1374,7 @@
       h('button', { type: 'button', class: 'icon-btn acct-close', 'aria-label': 'Close', text: '✕', onclick: () => { panel.hidden = true; panel.textContent = ''; panel.dataset.closed = '1'; } })), status, posts);
     const draw = (res) => {
       posts.textContent = '';
-      const ps = (res.posts || []).filter((x) => x.u === u).sort((a, b) => b.at - a.at).slice(0, 12);
+      const ps = (res.posts || []).filter((x) => x.u === u && !isGone(x)).sort((a, b) => b.at - a.at).slice(0, 12);
       const vids = ps.filter((x) => x.video && !(x.slides && x.slides.length > 1));
       ps.forEach((x) => { const vi = vids.indexOf(x); posts.append(feedPostCard(x, '', null, false, vi >= 0 ? () => openReels(vids, vi) : null)); });
       const miss = (res.missing || []).find((m) => m.u === u);
@@ -2944,6 +2944,32 @@
   // Instagram's own player, for reels it doesn't hand out as a file (music rights) or whose link has run out.
   // Reels Instagram doesn't hand out as a file (licensed music): its own player, cut down to just the video –
   // no header, no like bar. It loads when it comes near the screen and starts with one tap (Instagram allows no autoplay there).
+  // Posts Instagram has removed (its embed says “may have been removed”): found once, hidden from then on.
+  const GONE_KEY = 'library-gone';
+  const goneCodes = new Set(Object.keys(store.get(GONE_KEY, {})));
+  const isGone = (x) => !!(x && x.code && goneCodes.has(x.code));
+  const embedAsk = new Map(); let embedTimer = 0;
+  function checkEmbed(code, box) {
+    if (!code || isDemo()) return;
+    (embedAsk.get(code) || embedAsk.set(code, []).get(code)).push(box);
+    clearTimeout(embedTimer);
+    embedTimer = setTimeout(flushEmbeds, 400);
+  }
+  async function flushEmbeds() {
+      const batch = [...embedAsk.entries()].slice(0, 12); batch.forEach(([c]) => embedAsk.delete(c));
+      if (embedAsk.size) embedTimer = setTimeout(flushEmbeds, 50);
+      let res; try { res = await api('POST', '/feed/check', { codes: batch.map(([c]) => c) }); } catch (_) { return; }
+      const got = (res && res.checked) || {};
+      const kept = store.get(GONE_KEY, {});
+      for (const [c, boxes] of batch) {
+        if (!got[c] || !got[c].broken) continue;
+        goneCodes.add(c); kept[c] = Date.now();
+        boxes.forEach((b) => { const card = b.closest('.fp-card'); if (card) card.remove(); });
+      }
+      // Keep the list short: a removed post drops out of the feed within three weeks anyway.
+      for (const c of Object.keys(kept)) if (Date.now() - kept[c] > 30 * 86400000) delete kept[c];
+      store.set(GONE_KEY, kept);
+  }
   function igPlayer(x) {
     const box = h('div', { class: 'fp-media fp-igv' },
       h('iframe', { src: 'https://www.instagram.com/' + (x.reel ? 'reel' : 'p') + '/' + x.code + '/embed/', loading: 'lazy', scrolling: 'no',
@@ -2956,6 +2982,7 @@
       im.onload = () => { if (im.naturalWidth) box.style.paddingBottom = 'calc(' + Math.min(124, (im.naturalHeight / im.naturalWidth) * 100).toFixed(2) + '% - 6px)'; };
       im.src = shape;
     }
+    checkEmbed(x.code, box);
     return box;
   }
   function embedPh(x, open) {
@@ -3120,7 +3147,7 @@
     const fits = () => true;
     const draw = () => {
       const res = lastRes; if (!res) return;
-      const recent = (res.posts || []).filter((x) => x.at >= since || (x.when && x.when >= todayISO()));
+      const recent = (res.posts || []).filter((x) => (x.at >= since || (x.when && x.when >= todayISO())) && !isGone(x));
       const shown = recent.filter((x) => showHidden || fits(x));
       const hiddenN = recent.length - recent.filter(fits).length;
       const ps = shown;
@@ -3164,13 +3191,34 @@
     // Show what's kept right away (minus accounts you removed since); accounts you added come with the refresh.
     if (kept) { const on = new Set(users); lastRes = { ...kept.res, posts: (kept.res.posts || []).filter((x) => on.has(x.u)) }; draw(); showMissing(kept.res); }
     // Asking is cheap (the server answers from its cache), so a feed checks for new posts each time you open it.
-    if (sameUsers && !(kept.res.pending && !lastRes.posts.length) && Date.now() - kept.at < 2 * 60000) return;
-    (async () => {
+    // Pull down at the very top to load everything again, like on Instagram.
+    const pull = h('div', { class: 'feed-pull', 'aria-hidden': 'true' }, h('span', { class: 'feed-pull-ico', text: '↻' }));
+    list.insertBefore(pull, chipsBox);
+    let pullY = null, pullD = 0, pulling = false;
+    const PULL_AT = 70;
+    const setPull = (d) => { pull.style.height = Math.min(d, 90) + 'px'; pull.classList.toggle('ready', d >= PULL_AT); pull.firstChild.style.transform = 'rotate(' + Math.round(d * 3) + 'deg)'; };
+    const onStart = (e) => { if (!list.isConnected) return stopPull(); pullY = (!pulling && window.scrollY <= 0 && e.touches.length === 1 && !document.body.classList.contains('nav-open')) ? e.touches[0].clientY : null; pullD = 0; };
+    const onMove = (e) => { if (pullY === null) return; const d = (e.touches[0].clientY - pullY) * 0.5; if (d <= 0 || window.scrollY > 0) { pullD = 0; setPull(0); return; } pullD = d; pull.style.transition = 'none'; setPull(d); };
+    const onEnd = async () => {
+      if (pullY === null) return; pullY = null; pull.style.transition = '';
+      if (pullD < PULL_AT) { setPull(0); return; }
+      pulling = true; pull.classList.add('busy'); pull.style.height = '48px';
+      try { await load(true); } finally { pulling = false; pull.classList.remove('busy', 'ready'); setPull(0); }
+    };
+    const stopPull = () => { window.removeEventListener('touchstart', onStart); window.removeEventListener('touchmove', onMove); window.removeEventListener('touchend', onEnd); window.removeEventListener('touchcancel', onEnd); };
+    window.addEventListener('touchstart', onStart, { passive: true });
+    window.addEventListener('touchmove', onMove, { passive: true });
+    window.addEventListener('touchend', onEnd, { passive: true });
+    window.addEventListener('touchcancel', onEnd, { passive: true });
+    const load = async (force) => {
+      if (force) { fresh.hidden = true; status.textContent = ''; }
       for (let round = 0; round < 8; round++) {
         let res;
-        try { res = await api('POST', '/feed', { users, topic, city }); }
-        catch (e) { status.textContent = lastRes ? '' : 'Couldn’t load the feed: ' + e.message; return; }
+        // The first ask of a pull also asks Instagram again for accounts not checked in the last minutes.
+        try { res = await api('POST', '/feed', { users, topic, city, ...(force && round === 0 ? { fresh: true } : {}) }); }
+        catch (e) { status.textContent = lastRes && !force ? '' : 'Couldn’t load the feed: ' + e.message; return; }
         if (location.hash !== startHash) return;
+        if (force && round === 0) { remember(res); lastRes = res; draw(); showMissing(res); if ((!res.pending && !res.stale) || res.slowed) return; await new Promise((ok) => setTimeout(ok, 1500)); continue; }
         if (res.configured === false) { status.textContent = 'The Instagram connection isn’t set up on the server yet (IG_TOKEN).'; return; }
         remember(res);
         // Still at the top (just came in): simply show the newest. The button is only for posts that arrive while you scroll.
@@ -3203,7 +3251,9 @@
         if ((!res.pending && !res.stale) || res.slowed) return;
         await new Promise((ok) => setTimeout(ok, 1500));
       }
-    })();
+    };
+    if (sameUsers && !(kept.res.pending && !lastRes.posts.length) && Date.now() - kept.at < 2 * 60000) return;
+    load(false);
   }
 
   function renderTaste(list) {

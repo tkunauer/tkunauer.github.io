@@ -236,6 +236,7 @@ async function route(req: Request, path: string, parts: string[], body: any): Pr
     if (req.method === "PATCH" && path === "/feeds") return json(await setFeed(body));
     if (req.method === "PUT" && path === "/feeds/order") return json(await orderFeeds(body));
     if (req.method === "POST" && path === "/feed") return json(await readFeed(body));
+    if (req.method === "POST" && path === "/feed/check") return json(await checkEmbeds(body));
     if (req.method === "POST" && path === "/pulse") return json(await pulse(body));
     if (req.method === "GET" && path === "/crews") return json(await listCrews());
     if (req.method === "PATCH" && path === "/crews") return json(await setCrew(body));
@@ -2255,7 +2256,7 @@ function igReason(e: unknown) {
 /** Fetches the accounts whose cached posts are older than 3 hours (at most IG_FETCH_CAP per call) and returns the cache. Free – only Instagram's rate limit. */
 const igRefreshing = new Set<string>();
 /** Accounts already in the cache answer at once; their refresh runs after the answer (only new accounts are waited for). */
-async function refreshIg(users: string[], waitForStale = true) {
+async function refreshIg(users: string[], waitForStale = true, maxAge = IG_TTL_MS) {
   const { data: rows, error } = await raw.from("ig_cache").select("username, at, posts, error, name, last_at, sample").in("username", users);
   if (error) throw error;
   // deno-lint-ignore no-explicit-any
@@ -2263,7 +2264,7 @@ async function refreshIg(users: string[], waitForStale = true) {
   // Rows saved before carousels and captions were kept (no "sample" yet) count as stale, so they're fetched again once.
   // Likewise rows saved before likes and profile pictures were kept.
   const current = (c: { sample?: unknown; posts?: IgPost[] }) => c.sample != null && (!(c.posts ?? []).length || "pic" in (c.posts ?? [])[0]);
-  const fresh = (u: string) => { const c = cache.get(u); return c && (c.error || current(c)) && Date.now() - Date.parse(c.at) < IG_TTL_MS; };
+  const fresh = (u: string) => { const c = cache.get(u); return c && (c.error || current(c)) && Date.now() - Date.parse(c.at) < maxAge; };
   const todo = users.filter((u) => !fresh(u)).sort((x, y) => (Date.parse(cache.get(x)?.at ?? 0) || 0) - (Date.parse(cache.get(y)?.at ?? 0) || 0));
   const known = (u: string) => cache.has(u) && !cache.get(u).error;
   const later = waitForStale ? [] : todo.filter((u) => known(u) && !igRefreshing.has(u)).slice(0, IG_FETCH_CAP);
@@ -2310,7 +2311,8 @@ async function fetchIgAccounts(now: string[], cache: Map<string, any>) {
 async function readFeed(b: Item) {
   const users = [...new Set(strs(b.users, 200).map((u) => u.toLowerCase().replace(/^@/, "")).filter((u) => USER_RE.test(u)))].slice(0, 150);
   if (!Deno.env.get("IG_TOKEN")) return { configured: false, posts: [], missing: [], pending: 0 };
-  const { cache, stop, left } = await refreshIg(users, false);
+  // Pulled down to refresh: accounts older than 10 minutes are asked again now (and waited for).
+  const { cache, stop, left } = b.fresh ? await refreshIg(users, true, 10 * 60 * 1000) : await refreshIg(users, false);
   const posts: IgPost[] = [];
   const missing: { u: string; reason: string }[] = [];
   for (const u of users) {
@@ -2322,6 +2324,36 @@ async function readFeed(b: Item) {
   posts.sort((x, y) => y.at - x.at);
   // No AI here any more: the feed is simply the newest posts of the accounts you picked (free to load).
   return { configured: true, posts, missing, pending: users.filter((u) => !cache.has(u)).length, stale: left, slowed: stop === "rate", sorted: false };
+}
+
+/** Posts shown in Instagram's player (no file from the API): is the post still there, and does its embed page have a file? */
+const embedChecks = new Map<string, { at: number; broken: boolean; video: string | null }>();
+async function checkEmbeds(b: Item) {
+  const codes = [...new Set(strs(b.codes, 40).filter((c) => /^[\w-]{5,40}$/.test(c)))].slice(0, 12);
+  const out: Record<string, { broken: boolean; video: string | null }> = {};
+  const todo = codes.filter((c) => { const hit = embedChecks.get(c); if (hit && Date.now() - hit.at < 3600 * 1000) { out[c] = { broken: hit.broken, video: hit.video }; return false; } return true; });
+  for (let i = 0; i < todo.length; i += 4) {
+    await Promise.all(todo.slice(i, i + 4).map(async (code) => {
+      try {
+        const html = await fetchText(`https://www.instagram.com/p/${code}/embed/captioned/`);
+        // Instagram's own wording for a removed or hidden post; anything else counts as still there.
+        const broken = /EmbedIsBroken|may be broken, or the post may have been removed|post may have been removed/i.test(html);
+        const raw = broken ? null : html.match(/video_url\\*":\\*"(https?:.*?)\\*"/)?.[1];
+        let video: string | null = null;
+        if (raw) {
+          let u = raw;
+          for (let k = 0; k < 4; k++) u = u.replace(/\\+u0026/g, "&").replace(/\\+\//g, "/").replace(/\\+u003[dD]/g, "=");
+          u = u.replace(/\\/g, "").replace(/&amp;/g, "&");
+          video = /^https:\/\/[^\s"<>]+$/.test(u) ? u : null;
+        }
+        embedChecks.set(code, { at: Date.now(), broken, video });
+        out[code] = { broken, video };
+      } catch (_) { /* unknown: leave it as it is */ }
+    }));
+  }
+  if (embedChecks.size > 2000) embedChecks.clear();
+  console.log("embed check", codes.length, "asked,", Object.values(out).filter((x) => x.broken).length, "gone,", Object.values(out).filter((x) => x.video).length, "with a file");
+  return { checked: out };
 }
 
 /** Who posted when: for the map's "new" dots and the crews list. Loads stale accounts in small steps like the feed. */

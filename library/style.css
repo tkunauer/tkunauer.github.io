@@ -785,3 +785,10 @@ img.fp-ava { object-fit: cover; background: var(--surface-2); padding: 0; }
 
 /* On the phone the top bar is solid: a blurred bar over playing videos costs the iPhone a lot of memory. */
 @media (max-width: 700px) { .topbar { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg); } }
+
+/* Pull down at the top of a feed to load it again */
+.feed-pull { height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; transition: height .2s ease; }
+.feed-pull-ico { font-size: 22px; line-height: 1; opacity: .45; transition: opacity .15s; }
+.feed-pull.ready .feed-pull-ico { opacity: 1; }
+.feed-pull.busy .feed-pull-ico { opacity: 1; animation: feed-spin .8s linear infinite; }
+@keyframes feed-spin { to { transform: rotate(360deg); } }
